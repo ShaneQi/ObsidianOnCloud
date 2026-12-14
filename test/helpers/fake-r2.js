@@ -1,7 +1,7 @@
 // In-memory stand-in for the parts of an R2Bucket binding the vault uses:
 // get, head, put (with onlyIf.etagMatches), delete and list (prefix,
 // delimiter, cursor, limit). Objects behave like R2's: etag changes on every
-// put, uploaded is the put time.
+// put, uploaded is the put time. onlyIf also takes Headers with If-None-Match: *.
 import { createHash } from "node:crypto";
 
 const toBytes = (body) =>
@@ -51,7 +51,10 @@ export class FakeR2 {
   async put(key, body, opts = {}) {
     this.ops++;
     const cur = this.objects.get(key);
-    if (opts.onlyIf?.etagMatches && cur?.etag !== opts.onlyIf.etagMatches) return null;
+    const only = opts.onlyIf;
+    if (only instanceof Headers) {
+      if (only.get("If-None-Match") === "*" && cur) return null;
+    } else if (only?.etagMatches && cur?.etag !== only.etagMatches) return null;
     const bytes = toBytes(body);
     this.seq++;
     this.objects.set(key, {
