@@ -20,8 +20,9 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 - The Worker talks to R2 through a binding: no keys, no outbound calls.
 - **Edits reach devices** on their next sync. Remotely Save notices a change by the
   object's last-modified time and size, or by its `mtime` metadata when "Use Accurate
-  MTime" is on; every write here sets `mtime` (seconds), keeps `ctime`, and adds
-  `writer: ObsidianOnCloud`.
+  MTime" is on; every write here sets `mtime` (seconds) and keeps `ctime`.
+  Notes and their metadata carry no writer mark (a deliberate exception to the
+  guideline's "mark what you wrote"); `.history/` records each change's reason.
 - **No blind overwrites.** `write_note` and `delete_note` take the `version` (R2 etag)
   from `read_note` and refuse if the note changed since; `append_note` and
   `replace_in_note` re-read and write conditionally.

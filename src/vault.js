@@ -11,7 +11,6 @@
 import { UserError } from "./errors.js";
 
 export const HISTORY_PREFIX = ".history/";
-export const WRITER = "ObsidianOnCloud";
 const PLUGIN_FILES = new Set(["_remotely-save-metadata-on-remote.json", "_remotely-save-metadata-on-remote.bin"]);
 const MAX_PATH = 512;
 
@@ -55,7 +54,7 @@ export class Vault {
 
   meta(ctime) {
     const secs = (this.now().getTime() / 1000).toString();
-    return { mtime: secs, ctime: ctime ?? secs, writer: WRITER };
+    return { mtime: secs, ctime: ctime ?? secs };
   }
 
   /** Files (and immediate subfolders unless recursive) under a folder. */

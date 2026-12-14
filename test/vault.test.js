@@ -42,7 +42,7 @@ test("a device edit after the read is never overwritten", async () => {
   assert.equal(new TextDecoder().decode(r2.objects.get("N.md").bytes), "from mac");
 });
 
-test("writes set Remotely Save's mtime metadata, keep ctime and mark the writer", async () => {
+test("writes set Remotely Save's mtime metadata, and keep ctime", async () => {
   const { r2, call } = setup();
   await r2.put("N.md", "x", { customMetadata: { mtime: "100.5", ctime: "100.5" } });
   const before = Date.now() / 1000;
@@ -50,7 +50,7 @@ test("writes set Remotely Save's mtime metadata, keep ctime and mark the writer"
   const m = r2.objects.get("N.md").customMetadata;
   assert.ok(Number(m.mtime) >= before - 1 && Number(m.mtime) <= Date.now() / 1000 + 1, m.mtime);
   assert.equal(m.ctime, "100.5");
-  assert.equal(m.writer, "ObsidianOnCloud");
+  assert.equal(m.writer, undefined, "no writer tag");
   assert.equal(r2.objects.get("N.md").httpMetadata.contentType ?? "text/markdown; charset=utf-8", "text/markdown; charset=utf-8");
 });
 
