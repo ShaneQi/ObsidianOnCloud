@@ -13,6 +13,10 @@ and follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline).
 
 ```
 Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb" <--R2 binding-- Worker /mcp <-- Claude
+                                                                  |                     |
+                                                     cron, every 5 min: changed files   | search_notes
+                                                                  v                     v
+                                                         D1 "obsidian-vault-index" (FTS5 trigram)
 ```
 
 - The bucket holds the vault as plain files, one object per file, keyed by vault path.
@@ -33,7 +37,17 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
   before that device syncs, Remotely Save keeps one whole copy (the newer, with
   Accurate MTime on) and drops the other, with no conflict file. Server-side copies
   are in `.history/`; a merging sync plugin is planned.
-- Stateful: nothing in the Worker; state is the bucket.
+- **Search covers the whole vault** through a D1 full-text index (SQLite FTS5 with the
+  trigram tokenizer: case-insensitive substring matches, works for Chinese and other
+  text without spaces). Writes made here update it at once. A cron run every 5 minutes
+  lists the bucket (skipping `.history/` and other hidden folders without listing
+  them), compares each file's etag with the index, and re-reads only files that
+  changed, so device edits and deletions reach search within about 5 minutes. A run
+  reads at most 200 changed files; a bigger backlog (the first build) continues on the
+  next runs, and until one run has covered every file, search falls back to scanning
+  the 200 most recent notes in R2. A failed index update never fails a write.
+- Stateful: the bucket holds the vault; the D1 index can be rebuilt from it at any
+  time (delete its tables, the next cron run rebuilds them).
 
 ## Running it
 
@@ -50,6 +64,9 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 ### 2. Worker
 
 1. `npx wrangler login && npx wrangler deploy` (or push to `main`, see CI below).
+   The first deploy creates the D1 database `obsidian-vault-index` (wrangler 4.45+
+   provisions it by name; or create it first with `npx wrangler d1 create
+   obsidian-vault-index`). The Worker creates its tables on the first cron run.
 2. Workers > `obsidian-vault-mcp` > Settings > Domains & Routes: add a custom domain,
    e.g. `obsidian-mcp.example.com`. `workers.dev` and preview URLs stay off.
 3. Zero Trust > Access > Applications: add a self-hosted application for that
@@ -65,7 +82,8 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
 
-The bucket binding (`VAULT` → `obsidian-kb`) is in `wrangler.toml`.
+The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) and
+the cron trigger (`*/5 * * * *`) are in `wrangler.toml`.
 
 ### 3. Connect Claude
 
@@ -111,8 +129,13 @@ Missing settings answer `500`; no or bad token answers `401` and logs
   edit loses to anything uploaded before it syncs. Turn it on.
 - Accurate MTime costs one R2 read per file per sync: at 1-minute syncs, about 700
   notes reach the 10 M free reads a month. Sync every 5 minutes for larger vaults.
-- `search_notes` is substring search over the 200 most recently changed notes (the
-  free plan allows ~1,000 R2 calls and 10 ms CPU per request).
+- `search_notes`: every word of the query must appear in the path or text (substring,
+  case-insensitive; `"quoted phrase"` for exact text); words of 3+ characters use the
+  index and rank results by relevance, shorter words are checked with `LIKE`.
+- Free-plan cost of the index at 1,000 notes: each cron run reads ~1,000 D1 rows and
+  makes 1 + (top-level folders) R2 list calls, about 290 k rows/day (limit 5 M) and
+  ~90 k list calls/month (Class A limit 1 M, shared with Remotely Save's own listing).
+  Re-indexing a note writes a few rows (limit 100 k/day).
 
 ## Troubleshooting
 
@@ -124,26 +147,29 @@ Missing settings answer `500`; no or bad token answers `401` and logs
 | `WRITES_DISABLED: …` | Set `ALLOW_WRITES=true` |
 | `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
 | `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
+| `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; check the Worker's logs for `search index:` lines |
 | Edit not on the phone | It arrives on the phone's next sync; check Remotely Save's protection ratio |
 
 ## Continuous integration
 
 `.github/workflows/deploy.yml`: every push to `main` (except Markdown-only) runs
 `npm test` and then `wrangler deploy`. Repository secrets: `CLOUDFLARE_API_TOKEN`
-("Edit Cloudflare Workers" template) and `CLOUDFLARE_ACCOUNT_ID`.
+("Edit Cloudflare Workers" template, plus **D1 Edit** if the database should be
+created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 
 ## Maintainer notes
 
 | File | What |
 |---|---|
-| `src/index.js` | Routes, `/health`, Access check, config check |
+| `src/index.js` | Routes, `/health`, Access check, config check, cron (`scheduled`) |
 | `src/access.js` | Shared Access JWT verification (keep identical to the other repos) |
 | `src/mcp.js` | Stateless JSON-RPC: `initialize` (with instructions), `ping`, `tools/list`, `tools/call` |
 | `src/tools.js` | Tool definitions, argument checks, `ALLOW_WRITES`, results, per-call log line |
-| `src/vault.js` | R2 operations, version checks, `.history/` copies, search |
+| `src/vault.js` | R2 operations, version checks, `.history/` copies, search (index or scan) |
+| `src/search-index.js` | D1 schema, index updates, cron reconcile, FTS queries |
 | `src/errors.js` | `UserError`: messages with a code prefix, shown to Claude |
 | `scripts/r2-edit.mjs` | Edit the bucket over the S3 API (no packages) for sync tests |
-| `test/` | `node --test`; in-memory R2 fake, Access JWT helper |
+| `test/` | `node --test`; in-memory R2 fake, D1 fake on `node:sqlite` (FTS5), Access JWT helper |
 
 Remotely Save behaviour this relies on (verified in its source, v0.5.25, and on a Mac
 and iPhone in Dec 2026; recheck when upgrading the plugin):
@@ -161,5 +187,6 @@ and iPhone in Dec 2026; recheck when upgrading the plugin):
 ```sh
 npm test                 # node --test, no dependencies
 npm run dev              # wrangler dev; put CF_ACCESS_* in .dev.vars
+npx wrangler dev --test-scheduled   # then curl localhost:8787/__scheduled to run a reconcile
 npx @modelcontextprotocol/inspector   # against http://localhost:8787/mcp
 ```

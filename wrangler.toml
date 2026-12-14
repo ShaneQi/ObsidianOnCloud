@@ -13,6 +13,18 @@ preview_urls = false
 binding = "VAULT"
 bucket_name = "obsidian-kb"
 
+# Full-text search index (FTS5). Only database_name is given: wrangler 4.45+
+# creates the database on the first deploy if it doesn't exist, and links it
+# by name after that. The Worker creates its tables itself.
+[[d1_databases]]
+binding = "SEARCH"
+database_name = "obsidian-vault-index"
+
+# Every 5 minutes: index notes that changed in the bucket (device syncs,
+# deletions). Writes made through the Worker are indexed immediately.
+[triggers]
+crons = ["*/5 * * * *"]
+
 # Kept here so a deploy doesn't turn Workers logs off.
 [observability]
 enabled = true

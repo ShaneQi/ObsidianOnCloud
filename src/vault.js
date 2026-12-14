@@ -9,6 +9,7 @@
 //   here, and `.history/` holds our copies of earlier versions.
 // - `_remotely-save-metadata-on-remote.*` belongs to the plugin: hidden.
 import { UserError } from "./errors.js";
+import { isTextFile } from "./search-index.js";
 
 export const HISTORY_PREFIX = ".history/";
 const PLUGIN_FILES = new Set(["_remotely-save-metadata-on-remote.json", "_remotely-save-metadata-on-remote.bin"]);
@@ -34,7 +35,7 @@ function visiblePath(input) {
   return path;
 }
 
-const folderPrefix = (input) => (input == null || input.trim() === "" || input.trim() === "/" ? "" : `${visiblePath(input)}/`);
+export const folderPrefix = (input) => (input == null || input.trim() === "" || input.trim() === "/" ? "" : `${visiblePath(input)}/`);
 
 const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOString(), version: o.etag });
 
@@ -47,9 +48,24 @@ function contentType(path) {
 const bytes = (s) => new TextEncoder().encode(s).length;
 
 export class Vault {
-  constructor(bucket, now = () => new Date()) {
+  /** `index`: an optional SearchIndex, updated after every change made here. */
+  constructor(bucket, now = () => new Date(), index = null) {
     this.bucket = bucket;
     this.now = now;
+    this.index = index;
+  }
+
+  /**
+   * Updates the search index after a change. Never fails the change itself:
+   * the next cron reconcile fixes a missed update.
+   */
+  async reindex(fn) {
+    if (!this.index) return;
+    try {
+      await fn(this.index);
+    } catch (e) {
+      console.warn(`search index update failed (the next reconcile fixes it): ${e?.message ?? e}`);
+    }
   }
 
   meta(ctime) {
@@ -111,6 +127,7 @@ export class Vault {
       onlyIf: current ? { etagMatches: current.etag } : undefined,
     });
     if (!put) throw new UserError(`CHANGED: '${path}' changed while writing. Read it again.`);
+    await this.reindex((ix) => ix.upsert(info(put), content));
     return { ...info(put), action: current ? "replaced" : "created" };
   }
 
@@ -129,7 +146,10 @@ export class Vault {
         customMetadata: this.meta(current.customMetadata?.ctime),
         onlyIf: { etagMatches: current.etag },
       });
-      if (put) return { ...info(put), ...detail };
+      if (put) {
+        await this.reindex((ix) => ix.upsert(info(put), after));
+        return { ...info(put), ...detail };
+      }
     }
     throw new UserError(`CHANGED: '${path}' kept changing while writing; try again`);
   }
@@ -170,6 +190,10 @@ export class Vault {
     const put = await this.bucket.put(to, body, { httpMetadata: src.httpMetadata, customMetadata: this.meta(src.customMetadata?.ctime) });
     await this.backup(src, body, "move");
     await this.bucket.delete(from);
+    await this.reindex(async (ix) => {
+      await ix.remove(from);
+      await ix.upsert(info(put), isTextFile(to) ? new TextDecoder().decode(body) : null);
+    });
     return { ...info(put), from };
   }
 
@@ -181,6 +205,7 @@ export class Vault {
     if (dryRun) return { dry_run: true, path, size: current.size };
     await this.backup(current, await current.arrayBuffer(), "delete");
     await this.bucket.delete(path);
+    await this.reindex((ix) => ix.remove(path));
     return { path, deleted: true };
   }
 
@@ -218,16 +243,33 @@ export class Vault {
       httpMetadata: { contentType: contentType(path) },
       customMetadata: this.meta(current?.customMetadata?.ctime),
     });
+    await this.reindex((ix) => ix.upsert(info(put), content));
     return { ...info(put), restored: id };
   }
 
   /**
-   * Name and text search, case-insensitive. Reads at most `maxScan` notes,
-   * newest first, to stay inside the free plan's subrequest and CPU limits.
+   * Search, case-insensitive substring match on names and text. Uses the D1
+   * index once it has covered the whole vault; until then (or without the
+   * binding) scans the `maxScan` most recently changed notes in R2.
    */
   async search(query, folder, limit = 20, maxScan = 200) {
+    if (!query.trim()) throw new UserError("INVALID_ARGUMENTS: query must not be empty");
+    const prefix = folderPrefix(folder);
+    const status = this.index ? await this.index.status() : null;
+    if (status?.built) {
+      const results = await this.index.search(query, prefix, limit);
+      return {
+        results,
+        source: "index",
+        index: { files: status.files, synced: status.synced, pending: status.pending },
+      };
+    }
+    return this.scan(query, folder, limit, maxScan);
+  }
+
+  /** Search without the index: reads at most `maxScan` notes, newest first. */
+  async scan(query, folder, limit = 20, maxScan = 200) {
     const q = query.trim().toLowerCase();
-    if (!q) throw new UserError("INVALID_ARGUMENTS: query must not be empty");
     const { files } = await this.list(folder, true);
     const results = [];
     for (const f of files) if (f.path.toLowerCase().includes(q)) results.push({ path: f.path, match: "name" });
@@ -247,6 +289,6 @@ export class Vault {
       }
     }
     const total = files.filter((f) => f.path.endsWith(".md")).length;
-    return { results: results.slice(0, limit), notes_searched: notes.length, notes_total: total };
+    return { results: results.slice(0, limit), source: "scan", notes_searched: notes.length, notes_total: total };
   }
 }

@@ -2,7 +2,7 @@
 import { TOOLS, listTools, runTool } from "./tools.js";
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 export const INSTRUCTIONS =
   "Read and edit the user's Obsidian vault: Markdown notes synced to their devices by the Remotely Save plugin. " +
@@ -12,7 +12,8 @@ export const INSTRUCTIONS =
   "Edits reach devices on their next sync, and a device that edited the same note before syncing may keep its " +
   "own copy: tell the user what you changed. Every change keeps the previous text; use list_note_versions and " +
   "restore_note_version to undo. move_note does not update links. Confirm deletions with the user. " +
-  "search_notes is plain substring search over the most recently changed notes. Give the user the url fields " +
+  "search_notes finds notes containing every word of the query anywhere in the vault; device edits reach it within " +
+  "about 5 minutes. Give the user the url fields " +
   "(obsidian:// links) to open notes.";
 
 const json = (body, status = 200) =>
@@ -20,7 +21,7 @@ const json = (body, status = 200) =>
 const ok = (id, result) => ({ jsonrpc: "2.0", id, result });
 const fail = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 
-export async function handleMcp(request, settings, bucket) {
+export async function handleMcp(request, settings, stores) {
   let body;
   try {
     body = await request.json();
@@ -30,14 +31,14 @@ export async function handleMcp(request, settings, bucket) {
   const batch = Array.isArray(body);
   const replies = [];
   for (const msg of batch ? body : [body]) {
-    const reply = await handleMessage(msg, settings, bucket);
+    const reply = await handleMessage(msg, settings, stores);
     if (reply) replies.push(reply);
   }
   if (!replies.length) return new Response(null, { status: 202 });
   return json(batch ? replies : replies[0]);
 }
 
-async function handleMessage(msg, settings, bucket) {
+async function handleMessage(msg, settings, stores) {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
     return msg && typeof msg === "object" && "id" in msg ? fail(msg.id ?? null, -32600, "Invalid request") : null;
   }
@@ -60,7 +61,7 @@ async function handleMessage(msg, settings, bucket) {
     case "tools/call": {
       const tool = TOOLS.find((t) => t.name === msg.params?.name);
       if (!tool) return fail(msg.id, -32602, `Unknown tool: ${msg.params?.name}`);
-      return ok(msg.id, await runTool(tool, msg.params.arguments ?? {}, settings, bucket));
+      return ok(msg.id, await runTool(tool, msg.params.arguments ?? {}, settings, stores));
     }
     default:
       return fail(msg.id, -32601, `Method not found: ${msg.method}`);
