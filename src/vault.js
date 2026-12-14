@@ -222,7 +222,8 @@ export class Vault {
       }
       cursor = res.truncated ? res.cursor : undefined;
     } while (cursor);
-    return out.sort((a, b) => b.id.localeCompare(a.id));
+    // Ids made in the same millisecond tie on time; the upload time breaks the tie.
+    return out.sort((a, b) => b.saved.localeCompare(a.saved) || b.id.localeCompare(a.id));
   }
 
   async readVersion(input, id) {
