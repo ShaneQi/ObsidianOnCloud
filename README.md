@@ -81,6 +81,7 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 | `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
+| `SYNC_ENABLED` | `false` | `true` turns on the `/sync/*` API for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin (service tokens only) |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) and
 the cron trigger (`*/5 * * * *`) are in `wrangler.toml`.
@@ -101,7 +102,7 @@ curl -X POST https://<host>/mcp     # stopped by Access
 ## Authentication
 
 Cloudflare Access decides who gets in. The Worker verifies the Access JWT itself on
-every `/mcp` request with the shared [`src/access.js`](src/access.js) (byte-identical
+every `/mcp` and `/sync/*` request with the shared [`src/access.js`](src/access.js) (byte-identical
 to MoinMoinMCP and OFCloudMCP): RS256 only, `kid` from
 `https://<team>/cdn-cgi/access/certs`, `iss`, `aud`, `exp`/`nbf` with 60 s leeway.
 Missing settings answer `500`; no or bad token answers `401` and logs
@@ -115,7 +116,33 @@ Missing settings answer `500`; no or bad token answers `401` and logs
 | Path | Auth | |
 |---|---|---|
 | `POST /mcp` | Access | MCP, stateless Streamable HTTP, JSON responses |
+| `GET /sync/manifest` | Access service token + `SYNC_ENABLED` | Every synced file: path, etag, size, mtime |
+| `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
+| `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
+| `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
 | `GET /health`, `/healthz`, `/` | none | `ok` / a one-line description |
+
+## Sync API (ObsidianVaultSync plugin)
+
+The [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin replaces
+Remotely Save: it merges concurrent edits (3-way merge on the device) instead of keeping
+the newer file. The Worker side ([`src/sync.js`](src/sync.js)) only lists, reads and
+writes with etag conditions, so no change is overwritten unseen. Sync writes keep
+Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
+(reason `sync` or `sync-delete`), so `list_note_versions` covers them too.
+
+Setup:
+
+1. Zero Trust > Access > Service credentials > **Service Tokens**: create one per device
+   (for example `obsidian-mac`, `obsidian-iphone`). Copy the Client ID and Secret.
+2. Zero Trust > Access > Applications > this Worker's application > Policies: add a
+   policy with action **Service Auth** that includes those service tokens.
+3. Set `SYNC_ENABLED=true` on the Worker.
+4. Put the host, Client ID and Secret in the plugin's settings on each device.
+
+`/sync/*` refuses people's sign-ins (`403`): only a JWT that Access issued for a
+service token (no `email`, a `common_name`) gets in. `ALLOW_WRITES` does not apply to
+sync; it gates only the MCP write tools.
 
 ## Data notes from real use
 
@@ -148,6 +175,8 @@ Missing settings answer `500`; no or bad token answers `401` and logs
 | `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
 | `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
 | `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; check the Worker's logs for `search index:` lines |
+| `/sync/*` answers `Sync is turned off` | Set `SYNC_ENABLED=true` |
+| `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
 | Edit not on the phone | It arrives on the phone's next sync; check Remotely Save's protection ratio |
 
 ## Continuous integration
@@ -166,6 +195,7 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/mcp.js` | Stateless JSON-RPC: `initialize` (with instructions), `ping`, `tools/list`, `tools/call` |
 | `src/tools.js` | Tool definitions, argument checks, `ALLOW_WRITES`, results, per-call log line |
 | `src/vault.js` | R2 operations, version checks, `.history/` copies, search (index or scan) |
+| `src/sync.js` | Sync API for the ObsidianVaultSync plugin: manifest, conditional file read/write/delete |
 | `src/search-index.js` | D1 schema, index updates, cron reconcile, FTS queries |
 | `src/errors.js` | `UserError`: messages with a code prefix, shown to Claude |
 | `scripts/r2-edit.mjs` | Edit the bucket over the S3 API (no packages) for sync tests |

@@ -39,7 +39,7 @@ export const folderPrefix = (input) => (input == null || input.trim() === "" || 
 
 const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOString(), version: o.etag });
 
-function contentType(path) {
+export function contentType(path) {
   if (path.endsWith(".md")) return "text/markdown; charset=utf-8";
   if (path.endsWith(".json") || path.endsWith(".canvas")) return "application/json; charset=utf-8";
   return "text/plain; charset=utf-8";
