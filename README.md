@@ -1,4 +1,4 @@
-# ObsidianOnCloud
+# ObsidianVaultMCP
 
 An MCP server that lets Claude read and edit an Obsidian vault kept in a Cloudflare
 R2 bucket, which the free [Remotely Save](https://github.com/remotely-save/remotely-save)
