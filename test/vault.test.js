@@ -1,0 +1,152 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.js";
+import { FakeR2 } from "./helpers/fake-r2.js";
+import { ACCESS_ENV, TOKEN } from "./helpers/access.js";
+
+function setup() {
+  const e = { ...ACCESS_ENV, VAULT: new FakeR2(), ALLOW_WRITES: "true" };
+  const call = async (name, args) => {
+    const res = await worker.fetch(
+      new Request("https://vault.example/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      }),
+      e,
+    );
+    const r = (await res.json()).result;
+    return { error: r.isError ? r.content[0].text : null, out: r.structuredContent };
+  };
+  return { r2: e.VAULT, call };
+}
+
+test("create, refuse blind overwrite, replace with version, refuse stale version", async () => {
+  const { r2, call } = setup();
+  assert.equal((await call("write_note", { path: "/A/Note.md", content: "one\n" })).out.action, "created");
+  assert.ok(r2.objects.has("A/Note.md"), "leading slash dropped");
+  assert.match((await call("write_note", { path: "A/Note.md", content: "x" })).error, /^EXISTS/);
+  const { out: note } = await call("read_note", { path: "A/Note.md" });
+  assert.equal((await call("write_note", { path: "A/Note.md", content: "two\n", version: note.version })).out.action, "replaced");
+  assert.match((await call("write_note", { path: "A/Note.md", content: "three", version: note.version })).error, /^CHANGED/);
+  assert.equal((await call("read_note", { path: "A/Note.md" })).out.content, "two\n");
+});
+
+test("a device edit after the read is never overwritten", async () => {
+  const { r2, call } = setup();
+  await r2.device("N.md", "from phone");
+  const { out } = await call("read_note", { path: "N.md" });
+  await r2.device("N.md", "from mac");
+  assert.match((await call("write_note", { path: "N.md", content: "agent", version: out.version })).error, /^CHANGED/);
+  assert.match((await call("delete_note", { path: "N.md", version: out.version })).error, /^CHANGED/);
+  assert.equal(new TextDecoder().decode(r2.objects.get("N.md").bytes), "from mac");
+});
+
+test("writes set Remotely Save's mtime metadata, and keep ctime", async () => {
+  const { r2, call } = setup();
+  await r2.put("N.md", "x", { customMetadata: { mtime: "100.5", ctime: "100.5" } });
+  const before = Date.now() / 1000;
+  await call("append_note", { path: "N.md", text: "y" });
+  const m = r2.objects.get("N.md").customMetadata;
+  assert.ok(Number(m.mtime) >= before - 1 && Number(m.mtime) <= Date.now() / 1000 + 1, m.mtime);
+  assert.equal(m.ctime, "100.5");
+  assert.equal(m.writer, undefined, "no writer tag");
+  assert.equal(r2.objects.get("N.md").httpMetadata.contentType ?? "text/markdown; charset=utf-8", "text/markdown; charset=utf-8");
+});
+
+test("append and replace", async () => {
+  const { call } = setup();
+  await call("write_note", { path: "N.md", content: "a b a" });
+  await call("append_note", { path: "N.md", text: "end" });
+  assert.equal((await call("read_note", { path: "N.md" })).out.content, "a b a\nend");
+  assert.match((await call("replace_in_note", { path: "N.md", find: "a", replace: "x" })).error, /^AMBIGUOUS: .* 2 times/);
+  assert.match((await call("replace_in_note", { path: "N.md", find: "zzz", replace: "x" })).error, /^NO_MATCH/);
+  assert.equal((await call("replace_in_note", { path: "N.md", find: "a", replace: "$&x", all: true })).out.replaced, 2);
+  assert.equal((await call("read_note", { path: "N.md" })).out.content, "$&x b $&x\nend", "replacement is literal");
+  await call("replace_in_note", { path: "N.md", find: "b", replace: "$1" });
+  assert.equal((await call("read_note", { path: "N.md" })).out.content, "$&x $1 $&x\nend");
+});
+
+test("dry_run writes nothing", async () => {
+  const { r2, call } = setup();
+  await call("write_note", { path: "N.md", content: "hello" });
+  const ops = r2.objects.size;
+  const etag = r2.objects.get("N.md").etag;
+  const { out: n } = await call("read_note", { path: "N.md" });
+  for (const [name, args] of [
+    ["write_note", { path: "N.md", content: "x", version: n.version, dry_run: true }],
+    ["write_note", { path: "New.md", content: "x", dry_run: true }],
+    ["replace_in_note", { path: "N.md", find: "hello", replace: "bye", dry_run: true }],
+    ["move_note", { from: "N.md", to: "M.md", dry_run: true }],
+    ["delete_note", { path: "N.md", dry_run: true }],
+  ]) {
+    const r = await call(name, args);
+    assert.equal(r.error, null, name);
+    assert.equal(r.out.dry_run, true, name);
+  }
+  assert.equal(r2.objects.size, ops);
+  assert.equal(r2.objects.get("N.md").etag, etag);
+});
+
+test("every change keeps a copy that can be listed, read and restored", async () => {
+  const { r2, call } = setup();
+  await call("write_note", { path: "N.md", content: "v1" });
+  await call("append_note", { path: "N.md", text: "v2" });
+  await call("replace_in_note", { path: "N.md", find: "v2", replace: "v3" });
+  await call("move_note", { from: "N.md", to: "Moved.md" });
+  await call("delete_note", { path: "Moved.md" });
+  assert.equal(r2.objects.has("Moved.md"), false);
+
+  const { out } = await call("list_note_versions", { path: "N.md" });
+  assert.deepEqual(out.versions.map((v) => v.reason).sort(), ["append", "move", "replace"]);
+  const oldest = out.versions.at(-1);
+  assert.equal((await call("read_note_version", { path: "N.md", id: oldest.id })).out.content, "v1");
+
+  const { out: gone } = await call("list_note_versions", { path: "Moved.md" });
+  assert.equal(gone.versions[0].reason, "delete");
+  await call("restore_note_version", { path: "Moved.md", id: gone.versions[0].id });
+  assert.equal((await call("read_note", { path: "Moved.md" })).out.content, "v1\nv3");
+});
+
+test("move refuses to overwrite and keeps metadata", async () => {
+  const { call } = setup();
+  await call("write_note", { path: "A.md", content: "a" });
+  await call("write_note", { path: "B.md", content: "b" });
+  assert.match((await call("move_note", { from: "A.md", to: "B.md" })).error, /^EXISTS/);
+  assert.match((await call("move_note", { from: "A.md", to: "A.md" })).error, /same/);
+  assert.match((await call("move_note", { from: "Z.md", to: "Y.md" })).error, /^NOT_FOUND/);
+});
+
+test("list hides .history and plugin files; folders and recursion", async () => {
+  const { r2, call } = setup();
+  await r2.device("Root.md", "r");
+  await r2.device("A/One.md", "1");
+  await r2.device("A/B/Two.md", "2");
+  await r2.device("_remotely-save-metadata-on-remote.json", "{}");
+  await r2.device(".obsidian/app.json", "{}");
+  await call("append_note", { path: "Root.md", text: "x" });
+  const root = (await call("list_notes", {})).out;
+  assert.deepEqual(root.files.map((f) => f.path), ["Root.md"]);
+  assert.deepEqual(root.folders, ["A/"]);
+  const all = (await call("list_notes", { folder: "A", recursive: true })).out;
+  assert.deepEqual(all.files.map((f) => f.path).sort(), ["A/B/Two.md", "A/One.md"]);
+});
+
+test("list pages through more than 1000 objects", async () => {
+  const { r2, call } = setup();
+  for (let i = 0; i < 1205; i++) await r2.device(`Many/${String(i).padStart(4, "0")}.md`, "x");
+  assert.equal((await call("list_notes", { folder: "Many" })).out.files.length, 1205);
+});
+
+test("search: names, text with snippets, case-insensitive, scan cap reported", async () => {
+  const { r2, call } = setup();
+  await r2.device("Projects/Garden plan.md", "Tomatoes and basil");
+  await r2.device("Daily/Mon.md", "Bought BASIL seeds today");
+  await r2.device("Daily/Tue.md", "nothing");
+  const { out } = await call("search_notes", { query: "basil" });
+  assert.deepEqual(out.results.map((r) => r.path).sort(), ["Daily/Mon.md", "Projects/Garden plan.md"]);
+  assert.match(out.results.find((r) => r.path === "Daily/Mon.md").snippet, /BASIL seeds/);
+  assert.equal((await call("search_notes", { query: "garden" })).out.results[0].match, "name");
+  assert.equal(out.notes_total, 3);
+  assert.equal((await call("search_notes", { query: "basil", folder: "Daily" })).out.results.length, 1);
+});

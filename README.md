@@ -1,1 +1,165 @@
 # ObsidianOnCloud
+
+An MCP server that lets Claude read and edit an Obsidian vault kept in a Cloudflare
+R2 bucket, which the free [Remotely Save](https://github.com/remotely-save/remotely-save)
+plugin syncs to every device. It runs as a Cloudflare Worker behind Cloudflare Access,
+and follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline).
+
+- **Read tools:** `list_notes`, `read_note`, `search_notes`, `list_note_versions`, `read_note_version`
+- **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
+  `replace_in_note`, `move_note`, `delete_note`, `restore_note_version`
+
+## How it works
+
+```
+Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb" <--R2 binding-- Worker /mcp <-- Claude
+```
+
+- The bucket holds the vault as plain files, one object per file, keyed by vault path.
+  Remotely Save must run **without encryption** so the Worker can read the notes.
+- The Worker talks to R2 through a binding: no keys, no outbound calls.
+- **Edits reach devices** on their next sync. Remotely Save notices a change by the
+  object's last-modified time and size, or by its `mtime` metadata when "Use Accurate
+  MTime" is on; every write here sets `mtime` (seconds) and keeps `ctime`.
+  Notes and their metadata carry no writer mark (a deliberate exception to the
+  guideline's "mark what you wrote"); `.history/` records each change's reason.
+- **No blind overwrites.** `write_note` and `delete_note` take the `version` (R2 etag)
+  from `read_note` and refuse if the note changed since; `append_note` and
+  `replace_in_note` re-read and write conditionally.
+- **Every change is undoable.** Before any change the old file is copied to
+  `.history/<path>/<time>-<id>`. Remotely Save never syncs paths that start with `.`,
+  so these copies stay on the server.
+- **Limit of the free plugin:** if a device edits a note and the server edits it
+  before that device syncs, Remotely Save keeps one whole copy (the newer, with
+  Accurate MTime on) and drops the other, with no conflict file. Server-side copies
+  are in `.history/`; a merging sync plugin is planned.
+- Stateful: nothing in the Worker; state is the bucket.
+
+## Running it
+
+### 1. Bucket and devices
+
+1. Cloudflare dashboard > R2: create the bucket (`obsidian-kb`), and an R2 API token
+   with **Object Read & Write** on that bucket.
+2. In Obsidian on each device, install **Remotely Save**, choose **S3 or compatible**:
+   endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto`, bucket,
+   keys, **Path-Style** URLs, **Use Accurate MTime: Enable**, encryption password
+   **empty**, Bypass CORS on, auto run every 1 to 5 minutes, sync on save.
+   Details and the tests we ran: [docs/step1-sync-test.md](docs/step1-sync-test.md).
+
+### 2. Worker
+
+1. `npx wrangler login && npx wrangler deploy` (or push to `main`, see CI below).
+2. Workers > `obsidian-vault-mcp` > Settings > Domains & Routes: add a custom domain,
+   e.g. `obsidian-mcp.example.com`. `workers.dev` and preview URLs stay off.
+3. Zero Trust > Access > Applications: add a self-hosted application for that
+   hostname (same policy as the other MCP servers, e.g. "Cloudflare account members").
+   Copy its **AUD tag**.
+4. Workers > `obsidian-vault-mcp` > Settings > Variables and Secrets: set the variables
+   in the table below. Deploys keep them (`keep_bindings`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CF_ACCESS_TEAM_DOMAIN` | (required) | `myteam.cloudflareaccess.com` |
+| `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
+| `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
+| `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
+
+The bucket binding (`VAULT` → `obsidian-kb`) is in `wrangler.toml`.
+
+### 3. Connect Claude
+
+- claude.ai / Desktop / mobile: Settings > Connectors > Add custom connector >
+  `https://<host>/mcp`, then sign in through Access.
+- Claude Code: `claude mcp add --transport http obsidian https://<host>/mcp`.
+
+Verify:
+
+```sh
+curl https://<host>/health          # ok
+curl -X POST https://<host>/mcp     # stopped by Access
+```
+
+## Authentication
+
+Cloudflare Access decides who gets in. The Worker verifies the Access JWT itself on
+every `/mcp` request with the shared [`src/access.js`](src/access.js) (byte-identical
+to MoinMoinMCP and OFCloudMCP): RS256 only, `kid` from
+`https://<team>/cdn-cgi/access/certs`, `iss`, `aud`, `exp`/`nbf` with 60 s leeway.
+Missing settings answer `500`; no or bad token answers `401` and logs
+`access denied: …`. `/`, `/health` and `/healthz` are open and reveal nothing.
+
+`CF_ACCESS_TEAM_DOMAIN` is under Zero Trust > Settings > Custom Pages (team domain);
+`CF_ACCESS_AUD` is on the Access application's Overview tab.
+
+## Endpoints
+
+| Path | Auth | |
+|---|---|---|
+| `POST /mcp` | Access | MCP, stateless Streamable HTTP, JSON responses |
+| `GET /health`, `/healthz`, `/` | none | `ok` / a one-line description |
+
+## Data notes from real use
+
+(Also in the MCP `instructions`.)
+
+- Paths are vault-relative with the extension: `Daily/2026-12-14.md`.
+- Keep YAML front matter, `[[wikilinks]]` and `#tags`; `move_note` doesn't update links.
+- Remotely Save's default "abort if 50% of files change" protection stops syncs in a
+  tiny vault after one server edit; raise it while testing.
+- With "Use Accurate MTime" off, the plugin compares upload times, so an offline
+  edit loses to anything uploaded before it syncs. Turn it on.
+- Accurate MTime costs one R2 read per file per sync: at 1-minute syncs, about 700
+  notes reach the 10 M free reads a month. Sync every 5 minutes for larger vaults.
+- `search_notes` is substring search over the 200 most recently changed notes (the
+  free plan allows ~1,000 R2 calls and 10 ms CPU per request).
+
+## Troubleshooting
+
+| Message | Fix |
+|---|---|
+| `Server is missing its Cloudflare Access settings` | Set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` |
+| `Server configuration error: ALLOW_WRITES must be true or false` | Fix the variable |
+| `Server configuration error: the VAULT R2 bucket binding is missing` | Check `wrangler.toml` and the bucket name |
+| `WRITES_DISABLED: …` | Set `ALLOW_WRITES=true` |
+| `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
+| `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
+| Edit not on the phone | It arrives on the phone's next sync; check Remotely Save's protection ratio |
+
+## Continuous integration
+
+`.github/workflows/deploy.yml`: every push to `main` (except Markdown-only) runs
+`npm test` and then `wrangler deploy`. Repository secrets: `CLOUDFLARE_API_TOKEN`
+("Edit Cloudflare Workers" template) and `CLOUDFLARE_ACCOUNT_ID`.
+
+## Maintainer notes
+
+| File | What |
+|---|---|
+| `src/index.js` | Routes, `/health`, Access check, config check |
+| `src/access.js` | Shared Access JWT verification (keep identical to the other repos) |
+| `src/mcp.js` | Stateless JSON-RPC: `initialize` (with instructions), `ping`, `tools/list`, `tools/call` |
+| `src/tools.js` | Tool definitions, argument checks, `ALLOW_WRITES`, results, per-call log line |
+| `src/vault.js` | R2 operations, version checks, `.history/` copies, search |
+| `src/errors.js` | `UserError`: messages with a code prefix, shown to Claude |
+| `scripts/r2-edit.mjs` | Edit the bucket over the S3 API (no packages) for sync tests |
+| `test/` | `node --test`; in-memory R2 fake, Access JWT helper |
+
+Remotely Save behaviour this relies on (verified in its source, v0.5.25, and on a Mac
+and iPhone in Dec 2026; recheck when upgrading the plugin):
+
+- Remote change detection: `LastModified` + size against its last-sync record;
+  with Accurate MTime, a `HeadObject` per file reading `mtime`/`MTime` metadata
+  (seconds; values ≥ 10¹² are read as milliseconds).
+- Paths with any segment starting with `.` are skipped on both sides; `_` paths are
+  skipped unless "sync underscore items" is on; `_remotely-save-metadata-on-remote.*`
+  is its own.
+- Free conflict handling keeps the newer (or larger) whole file; no merge.
+
+## Development
+
+```sh
+npm test                 # node --test, no dependencies
+npm run dev              # wrangler dev; put CF_ACCESS_* in .dev.vars
+npx @modelcontextprotocol/inspector   # against http://localhost:8787/mcp
+```

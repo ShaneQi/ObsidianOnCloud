@@ -1,0 +1,13 @@
+{
+  "name": "obsidian-vault-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker MCP server for an Obsidian vault synced to R2 by Remotely Save",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "npx wrangler dev",
+    "r2": "node scripts/r2-edit.mjs"
+  }
+}

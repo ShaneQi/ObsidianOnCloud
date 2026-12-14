@@ -1,0 +1,219 @@
+// The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
+// result formatting. Vault logic lives in vault.js.
+import { UserError } from "./errors.js";
+import { Vault } from "./vault.js";
+
+// ---------- argument schemas and checks ----------
+
+const MAX_CONTENT = 1_000_000; // characters; R2 takes more, but a note this big is a mistake
+const str = (description, extra = {}) => ({ type: "string", description, ...extra });
+const opt = (spec) => ({ ...spec, optional: true });
+const bool = (description) => opt({ type: "boolean", description });
+const path = str("Vault path with extension, e.g. 'Projects/Plan.md'", { maxLength: 512 });
+const version = str("The `version` from read_note; refused if the note changed since", { maxLength: 128 });
+const dryRun = bool("true: report what would change and write nothing");
+const content = str(`Full note text (at most ${MAX_CONTENT} characters)`, { maxLength: MAX_CONTENT });
+
+function checkArgs(properties, args) {
+  if (args === undefined || args === null) args = {};
+  if (typeof args !== "object" || Array.isArray(args)) throw new UserError("INVALID_ARGUMENTS: arguments must be an object");
+  const out = {};
+  for (const [name, spec] of Object.entries(properties)) {
+    const v = args[name];
+    if (v === undefined || v === null) {
+      if (!spec.optional) throw new UserError(`INVALID_ARGUMENTS: ${name} is required`);
+      out[name] = undefined;
+      continue;
+    }
+    const bad = (why) => new UserError(`INVALID_ARGUMENTS: ${name} ${why}`);
+    if (spec.type === "string") {
+      if (typeof v !== "string") throw bad("must be a string");
+      if (spec.maxLength !== undefined && v.length > spec.maxLength) throw bad(`must be at most ${spec.maxLength} characters`);
+    } else if (spec.type === "boolean") {
+      if (typeof v !== "boolean") throw bad("must be true or false");
+    } else if (spec.type === "integer") {
+      if (!Number.isInteger(v)) throw bad("must be an integer");
+      if (v < spec.minimum || v > spec.maximum) throw bad(`must be between ${spec.minimum} and ${spec.maximum}`);
+    }
+    out[name] = v;
+  }
+  const unknown = Object.keys(args).filter((k) => !(k in properties));
+  if (unknown.length) throw new UserError(`INVALID_ARGUMENTS: unknown argument ${unknown.join(", ")}`);
+  return out;
+}
+
+const schema = (properties) => ({
+  type: "object",
+  properties: Object.fromEntries(
+    Object.entries(properties).map(([k, { optional, ...s }]) => [k, s]),
+  ),
+  required: Object.entries(properties).filter(([, s]) => !s.optional).map(([k]) => k),
+  additionalProperties: false,
+});
+
+// ---------- tools ----------
+
+const READ = { readOnlyHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+const OVERWRITE = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+
+const tool = (name, title, description, properties, annotations, run) => ({
+  name, title, description, properties, annotations: { title, ...annotations }, write: !annotations.readOnlyHint, run,
+});
+
+export const TOOLS = [
+  tool("list_notes", "List notes",
+    "List the files and subfolders of a vault folder (the root by default). Hidden files and folders (starting with '.') are left out.",
+    { folder: opt(str("Folder path, e.g. 'Projects'; omit for the root", { maxLength: 512 })), recursive: bool("Include files in all subfolders") },
+    READ,
+    async ({ args, vault }) => {
+      const { files, folders } = await vault.list(args.folder, args.recursive ?? false);
+      return {
+        summary: `${files.length} file(s), ${folders.length} folder(s) in ${args.folder || "the vault root"}`,
+        data: { folders, files: files.map(({ path, size, modified }) => ({ path, size, modified })) },
+      };
+    }),
+
+  tool("read_note", "Read a note",
+    "Read a note's full text. Returns `version`, which write_note and delete_note need to change it.",
+    { path }, READ,
+    async ({ args, vault }) => {
+      const note = await vault.read(args.path);
+      return { summary: `${note.path} (${note.size} bytes, changed ${note.modified})`, data: note };
+    }),
+
+  tool("search_notes", "Search notes",
+    "Find notes whose name or text contains the query (case-insensitive, plain text, not a regex). " +
+    "Text search covers the 200 most recently changed notes; notes_searched and notes_total say how many were checked.",
+    {
+      query: str("Text to look for", { maxLength: 200 }),
+      folder: opt(str("Only search this folder", { maxLength: 512 })),
+      limit: opt({ type: "integer", minimum: 1, maximum: 50, description: "Most results to return (default 20)" }),
+    },
+    READ,
+    async ({ args, vault }) => {
+      const r = await vault.search(args.query, args.folder, args.limit ?? 20);
+      return { summary: `${r.results.length} match(es); searched ${r.notes_searched} of ${r.notes_total} notes`, data: r };
+    }),
+
+  tool("write_note", "Create or replace a note",
+    "Create a note, or replace a whole note. Replacing needs the `version` from read_note. " +
+    "Prefer append_note or replace_in_note for small changes. The previous text is kept and can be restored.",
+    { path, content, version: opt(version), dry_run: dryRun }, OVERWRITE,
+    async ({ args, vault }) => {
+      const r = await vault.write(args.path, args.content, args.version, args.dry_run);
+      return { summary: r.dry_run ? `Would ${r.action} ${r.path}` : `${r.action === "created" ? "Created" : "Replaced"} ${r.path}`, data: r };
+    }),
+
+  tool("append_note", "Append to a note",
+    "Add text to the end of an existing note, on a new line.",
+    { path, text: str("Text to add", { maxLength: MAX_CONTENT }) }, WRITE,
+    async ({ args, vault }) => {
+      const r = await vault.append(args.path, args.text);
+      return { summary: `Appended to ${r.path}`, data: r };
+    }),
+
+  tool("replace_in_note", "Replace text in a note",
+    "Replace text inside a note. `find` must match exactly once (copy it from read_note, including enough " +
+    "surrounding text to be unique) unless `all` is true. The previous text is kept and can be restored.",
+    {
+      path,
+      find: str("Exact text to replace", { maxLength: MAX_CONTENT }),
+      replace: str("Replacement text (empty to delete)", { maxLength: MAX_CONTENT }),
+      all: bool("Replace every occurrence"),
+      dry_run: dryRun,
+    },
+    OVERWRITE,
+    async ({ args, vault }) => {
+      const r = await vault.replace(args.path, args.find, args.replace, args.all ?? false, args.dry_run);
+      return { summary: `${r.dry_run ? "Would replace" : "Replaced"} ${r.replaced} occurrence(s) in ${r.path}`, data: r };
+    }),
+
+  tool("move_note", "Move or rename a note",
+    "Move or rename a note. Refused if the destination exists. Links in other notes are not updated.",
+    { from: path, to: path, dry_run: dryRun }, OVERWRITE,
+    async ({ args, vault }) => {
+      const r = await vault.move(args.from, args.to, args.dry_run);
+      return { summary: `${r.dry_run ? "Would move" : "Moved"} ${r.from} to ${r.dry_run ? r.to : r.path}`, data: r };
+    }),
+
+  tool("delete_note", "Delete a note",
+    "Delete a note from every device. A copy is kept and can be brought back with restore_note_version.",
+    { path, version: opt(version), dry_run: dryRun }, OVERWRITE,
+    async ({ args, vault }) => {
+      const r = await vault.delete(args.path, args.version, args.dry_run);
+      return { summary: `${r.dry_run ? "Would delete" : "Deleted"} ${r.path}`, data: r };
+    }),
+
+  tool("list_note_versions", "List earlier versions",
+    "List earlier versions of a note, saved before each change made through this server (not changes made on devices). Newest first.",
+    { path }, READ,
+    async ({ args, vault }) => {
+      const r = await vault.versions(args.path);
+      return { summary: `${r.length} earlier version(s) of ${normalizeForSummary(args.path)}`, data: { versions: r } };
+    }),
+
+  tool("read_note_version", "Read an earlier version",
+    "Read an earlier version of a note; `id` comes from list_note_versions.",
+    { path, id: str("Version id from list_note_versions", { maxLength: 64 }) }, READ,
+    async ({ args, vault }) => {
+      const r = await vault.readVersion(args.path, args.id);
+      return { summary: `${r.path} as of ${r.id}`, data: r };
+    }),
+
+  tool("restore_note_version", "Restore an earlier version",
+    "Put an earlier version of a note back, or bring back a deleted note. The current text is kept first.",
+    { path, id: str("Version id from list_note_versions", { maxLength: 64 }), dry_run: dryRun }, OVERWRITE,
+    async ({ args, vault }) => {
+      const r = await vault.restore(args.path, args.id, args.dry_run);
+      return { summary: `${r.dry_run ? "Would restore" : "Restored"} ${r.path} to ${r.id ?? r.restored}`, data: r };
+    }),
+];
+
+for (const t of TOOLS) t.inputSchema = schema(t.properties);
+
+const normalizeForSummary = (p) => String(p).replace(/^\/+/, "");
+
+/** Tool list as sent to clients; write tools say so when writes are off. */
+export function listTools(settings) {
+  return TOOLS.map((t) => ({
+    name: t.name,
+    title: t.title,
+    description: t.write && !settings.allowWrites ? `${t.description} (Writing is disabled on this server.)` : t.description,
+    inputSchema: t.inputSchema,
+    annotations: t.annotations,
+  }));
+}
+
+/** obsidian:// link that opens a note in the app, when OBSIDIAN_VAULT is set. */
+function addUrls(data, vaultName) {
+  if (!vaultName || !data || typeof data !== "object") return data;
+  const url = (p) => `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(p)}`;
+  if (typeof data.path === "string" && !data.deleted) data.url = url(data.path);
+  for (const list of [data.files, data.results]) if (Array.isArray(list)) for (const f of list) f.url = url(f.path);
+  return data;
+}
+
+export async function runTool(t, rawArgs, settings, bucket) {
+  const started = Date.now();
+  try {
+    const args = checkArgs(t.properties, rawArgs);
+    if (t.write && !settings.allowWrites && !args.dry_run) {
+      throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
+    }
+    const { summary, data } = await t.run({ args, vault: new Vault(bucket) });
+    addUrls(data, settings.vaultName);
+    console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
+    return {
+      content: [{ type: "text", text: summary }, { type: "text", text: JSON.stringify(data, null, 2) }],
+      structuredContent: data,
+    };
+  } catch (e) {
+    if (e instanceof UserError) {
+      console.log(`tool ${t.name}: error (${Date.now() - started} ms)`);
+      return { content: [{ type: "text", text: e.message }], isError: true };
+    }
+    console.error(`tool ${t.name}: failed (${Date.now() - started} ms)`, e);
+    return { content: [{ type: "text", text: `Unexpected error: ${e?.message ?? e}` }], isError: true };
+  }
+}
