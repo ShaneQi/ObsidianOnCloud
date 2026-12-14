@@ -1,0 +1,24 @@
+name = "obsidian-vault-mcp"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Only the custom domain (added in the dashboard, behind Cloudflare Access)
+# serves the Worker. Every deploy keeps the workers.dev URL and preview URLs
+# off. No routes are listed here, so the custom domain is left as it is.
+workers_dev = false
+preview_urls = false
+
+# The vault bucket that Remotely Save syncs to.
+[[r2_buckets]]
+binding = "VAULT"
+bucket_name = "obsidian-kb"
+
+# Kept here so a deploy doesn't turn Workers logs off.
+[observability]
+enabled = true
+
+# Variables are managed in the Cloudflare dashboard, not here:
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ALLOW_WRITES, OBSIDIAN_VAULT.
+# keep_bindings keeps them across deploys, so a deploy only replaces the code.
+[unsafe.metadata]
+keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]

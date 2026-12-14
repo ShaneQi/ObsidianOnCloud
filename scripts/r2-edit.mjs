@@ -11,7 +11,7 @@
 //   npm run r2 -- put  "Folder/New note.md" "whole file content"
 //   npm run r2 -- rm   "Folder/Note.md"
 //   npm run r2 -- head "Folder/Note.md"
-import { AwsClient } from "aws4fetch";
+// Signs S3 requests (AWS SigV4) with WebCrypto, so the script needs no packages.
 
 const env = (k, d) => {
   const v = process.env[k] ?? d;
@@ -21,15 +21,41 @@ const env = (k, d) => {
 const account = env("R2_ACCOUNT_ID");
 const bucket = env("R2_BUCKET");
 const prefix = env("R2_PREFIX", "");
-const client = new AwsClient({
-  accessKeyId: env("R2_ACCESS_KEY_ID"),
-  secretAccessKey: env("R2_SECRET_ACCESS_KEY"),
-  service: "s3",
-  region: "auto",
-});
+const accessKeyId = env("R2_ACCESS_KEY_ID");
+const secretAccessKey = env("R2_SECRET_ACCESS_KEY");
+
+const rfc3986 = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const enc = new TextEncoder();
+const hex = (buf) => Buffer.from(buf).toString("hex");
+const sha256 = async (data) => hex(await crypto.subtle.digest("SHA-256", enc.encode(data)));
+async function hmac(key, data) {
+  const k = await crypto.subtle.importKey("raw", typeof key === "string" ? enc.encode(key) : key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return crypto.subtle.sign("HMAC", k, enc.encode(data));
+}
+const client = {
+  async fetch(input, init = {}) {
+    const u = new URL(input);
+    const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+    const day = amzDate.slice(0, 8);
+    const headers = { ...(init.headers ?? {}), host: u.host, "x-amz-date": amzDate, "x-amz-content-sha256": "UNSIGNED-PAYLOAD" };
+    const names = Object.keys(headers).map((h) => h.toLowerCase()).sort();
+    const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim()]));
+    const query = [...u.searchParams].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+    const canonical = [init.method ?? "GET", u.pathname, query, names.map((h) => `${h}:${lower[h]}\n`).join(""), names.join(";"), "UNSIGNED-PAYLOAD"].join("\n");
+    const scope = `${day}/auto/s3/aws4_request`;
+    const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, await sha256(canonical)].join("\n");
+    let key = await hmac(`AWS4${secretAccessKey}`, day);
+    for (const part of ["auto", "s3", "aws4_request"]) key = await hmac(key, part);
+    const signature = hex(await hmac(key, toSign));
+    headers.authorization = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${names.join(";")}, Signature=${signature}`;
+    delete headers.host;
+    return fetch(u, { ...init, headers });
+  },
+};
 const base = `https://${account}.r2.cloudflarestorage.com/${bucket}`;
 const url = (key) =>
-  `${base}/${(prefix + key).split("/").map(encodeURIComponent).join("/")}`;
+  `${base}/${(prefix + key).split("/").map(rfc3986).join("/")}`;
 
 async function req(method, key, init = {}) {
   const res = await client.fetch(key === null ? base + (init.query ?? "") : url(key), {

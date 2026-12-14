@@ -43,7 +43,6 @@ Read from `remotely-save/remotely-save` (`src/fsS3.ts`, `pro/src/sync.ts`):
 Run from the repo with the same credentials:
 
 ```sh
-npm install
 export R2_ACCOUNT_ID=... R2_ACCESS_KEY_ID=... R2_SECRET_ACCESS_KEY=... R2_BUCKET=obsidian-vault
 npm run r2 -- ls
 ```

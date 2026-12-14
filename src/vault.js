@@ -1,0 +1,253 @@
+// The vault: an R2 bucket that the Remotely Save plugin syncs to every device
+// as plain files (no encryption). Compatibility rules, from the plugin's
+// source (docs/step1-sync-test.md):
+// - One object per file; the key is the vault path, no leading slash.
+// - Devices see a server edit through LastModified + size, or through the
+//   `mtime` custom metadata (seconds, as a string) when "Use Accurate MTime"
+//   is on. Every write here sets `mtime` so edits order correctly in both.
+// - Paths with a segment starting with "." are never synced. They are hidden
+//   here, and `.history/` holds our copies of earlier versions.
+// - `_remotely-save-metadata-on-remote.*` belongs to the plugin: hidden.
+import { UserError } from "./errors.js";
+
+export const HISTORY_PREFIX = ".history/";
+export const WRITER = "ObsidianOnCloud";
+const PLUGIN_FILES = new Set(["_remotely-save-metadata-on-remote.json", "_remotely-save-metadata-on-remote.bin"]);
+const MAX_PATH = 512;
+
+export function normalizePath(input) {
+  if (typeof input !== "string") throw new UserError("INVALID_ARGUMENTS: path must be a string");
+  if (input.length > MAX_PATH) throw new UserError(`INVALID_ARGUMENTS: path is longer than ${MAX_PATH} characters`);
+  if (/[\u0000-\u001f]/.test(input)) throw new UserError("INVALID_ARGUMENTS: path must not contain control characters");
+  const parts = input.replace(/\\/g, "/").split("/").filter((p) => p !== "" && p !== ".");
+  if (!parts.length) throw new UserError("INVALID_ARGUMENTS: path is empty");
+  if (parts.includes("..")) throw new UserError("INVALID_ARGUMENTS: path must not contain '..'");
+  return parts.join("/");
+}
+
+export const isHidden = (path) => PLUGIN_FILES.has(path) || path.split("/").some((p) => p.startsWith("."));
+
+function visiblePath(input) {
+  const path = normalizePath(input);
+  if (isHidden(path)) {
+    throw new UserError(`HIDDEN_PATH: '${path}' is not synced to devices (files and folders starting with '.' are skipped by Remotely Save)`);
+  }
+  return path;
+}
+
+const folderPrefix = (input) => (input == null || input.trim() === "" || input.trim() === "/" ? "" : `${visiblePath(input)}/`);
+
+const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOString(), version: o.etag });
+
+function contentType(path) {
+  if (path.endsWith(".md")) return "text/markdown; charset=utf-8";
+  if (path.endsWith(".json") || path.endsWith(".canvas")) return "application/json; charset=utf-8";
+  return "text/plain; charset=utf-8";
+}
+
+const bytes = (s) => new TextEncoder().encode(s).length;
+
+export class Vault {
+  constructor(bucket, now = () => new Date()) {
+    this.bucket = bucket;
+    this.now = now;
+  }
+
+  meta(ctime) {
+    const secs = (this.now().getTime() / 1000).toString();
+    return { mtime: secs, ctime: ctime ?? secs, writer: WRITER };
+  }
+
+  /** Files (and immediate subfolders unless recursive) under a folder. */
+  async list(folder, recursive = false) {
+    const prefix = folderPrefix(folder);
+    const files = [];
+    const folders = new Set();
+    let cursor;
+    do {
+      const res = await this.bucket.list({ prefix, cursor, delimiter: recursive ? undefined : "/", limit: 1000 });
+      for (const o of res.objects) if (!isHidden(o.key) && !o.key.endsWith("/")) files.push(info(o));
+      for (const p of res.delimitedPrefixes ?? []) if (!isHidden(p.slice(0, -1))) folders.add(p);
+      cursor = res.truncated ? res.cursor : undefined;
+    } while (cursor);
+    return { files, folders: [...folders].sort() };
+  }
+
+  async read(input) {
+    const path = visiblePath(input);
+    const o = await this.bucket.get(path);
+    if (!o) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
+    return { ...info(o), content: await o.text() };
+  }
+
+  /** Copies the current object to .history/ before it changes. */
+  async backup(o, body, reason) {
+    const stamp = `${this.now().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}`;
+    await this.bucket.put(`${HISTORY_PREFIX}${o.key}/${stamp}`, body, {
+      httpMetadata: o.httpMetadata,
+      customMetadata: { ...o.customMetadata, reason, version: o.etag },
+    });
+  }
+
+  /**
+   * Creates or replaces a file. Replacing needs the `version` from a read, so
+   * a change Claude has not seen is never overwritten.
+   */
+  async write(input, content, version, dryRun = false) {
+    const path = visiblePath(input);
+    const current = await this.bucket.get(path);
+    if (current) {
+      if (!version) throw new UserError(`EXISTS: '${path}' already exists. Read it first and pass its version to replace it.`);
+      if (version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
+    } else if (version) {
+      throw new UserError(`NOT_FOUND: '${path}' no longer exists`);
+    }
+    if (dryRun) {
+      return { dry_run: true, path, action: current ? "replace" : "create", size_before: current?.size ?? null, size_after: bytes(content) };
+    }
+    if (current) await this.backup(current, await current.arrayBuffer(), "write");
+    const put = await this.bucket.put(path, content, {
+      httpMetadata: { contentType: contentType(path) },
+      customMetadata: this.meta(current?.customMetadata?.ctime),
+      onlyIf: current ? { etagMatches: current.etag } : undefined,
+    });
+    if (!put) throw new UserError(`CHANGED: '${path}' changed while writing. Read it again.`);
+    return { ...info(put), action: current ? "replaced" : "created" };
+  }
+
+  /** Read-modify-write with a conditional put, retried if the file changes meanwhile. */
+  async modify(input, reason, fn, dryRun = false) {
+    const path = visiblePath(input);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = await this.bucket.get(path);
+      if (!current) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
+      const before = await current.text();
+      const { text: after, detail } = fn(before);
+      if (dryRun) return { dry_run: true, path, size_before: current.size, size_after: bytes(after), ...detail };
+      await this.backup(current, before, reason);
+      const put = await this.bucket.put(path, after, {
+        httpMetadata: current.httpMetadata ?? { contentType: contentType(path) },
+        customMetadata: this.meta(current.customMetadata?.ctime),
+        onlyIf: { etagMatches: current.etag },
+      });
+      if (put) return { ...info(put), ...detail };
+    }
+    throw new UserError(`CHANGED: '${path}' kept changing while writing; try again`);
+  }
+
+  append(input, text) {
+    return this.modify(input, "append", (cur) => ({
+      text: cur === "" ? text : `${cur}${cur.endsWith("\n") ? "" : "\n"}${text}`,
+    }));
+  }
+
+  /** Replaces the one occurrence of `find` (or every one, with `all`). */
+  replace(input, find, replacement, all = false, dryRun = false) {
+    if (find === "") throw new UserError("INVALID_ARGUMENTS: find must not be empty");
+    return this.modify(
+      input,
+      "replace",
+      (cur) => {
+        const count = cur.split(find).length - 1;
+        if (count === 0) throw new UserError("NO_MATCH: the text to replace was not found; read the note again");
+        if (count > 1 && !all) {
+          throw new UserError(`AMBIGUOUS: the text to replace appears ${count} times; include surrounding text or set all=true`);
+        }
+        return { text: all ? cur.split(find).join(replacement) : cur.replace(find, () => replacement), detail: { replaced: all ? count : 1 } };
+      },
+      dryRun,
+    );
+  }
+
+  async move(fromInput, toInput, dryRun = false) {
+    const from = visiblePath(fromInput);
+    const to = visiblePath(toInput);
+    if (from === to) throw new UserError("INVALID_ARGUMENTS: from and to are the same");
+    const src = await this.bucket.get(from);
+    if (!src) throw new UserError(`NOT_FOUND: '${from}' does not exist`);
+    if (await this.bucket.head(to)) throw new UserError(`EXISTS: '${to}' already exists`);
+    if (dryRun) return { dry_run: true, from, to, size: src.size };
+    const body = await src.arrayBuffer();
+    const put = await this.bucket.put(to, body, { httpMetadata: src.httpMetadata, customMetadata: this.meta(src.customMetadata?.ctime) });
+    await this.backup(src, body, "move");
+    await this.bucket.delete(from);
+    return { ...info(put), from };
+  }
+
+  async delete(input, version, dryRun = false) {
+    const path = visiblePath(input);
+    const current = await this.bucket.get(path);
+    if (!current) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
+    if (version && version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
+    if (dryRun) return { dry_run: true, path, size: current.size };
+    await this.backup(current, await current.arrayBuffer(), "delete");
+    await this.bucket.delete(path);
+    return { path, deleted: true };
+  }
+
+  /** Earlier versions saved before each change made here, newest first. */
+  async versions(input) {
+    const path = visiblePath(input);
+    const prefix = `${HISTORY_PREFIX}${path}/`;
+    const out = [];
+    let cursor;
+    do {
+      const res = await this.bucket.list({ prefix, cursor, include: ["customMetadata"], limit: 1000 });
+      for (const o of res.objects) {
+        out.push({ id: o.key.slice(prefix.length), saved: o.uploaded.toISOString(), size: o.size, reason: o.customMetadata?.reason ?? null });
+      }
+      cursor = res.truncated ? res.cursor : undefined;
+    } while (cursor);
+    return out.sort((a, b) => b.id.localeCompare(a.id));
+  }
+
+  async readVersion(input, id) {
+    const path = visiblePath(input);
+    if (typeof id !== "string" || !/^[0-9TZ-]+-[0-9a-f]{4}$/.test(id)) throw new UserError("INVALID_ARGUMENTS: id must come from list_note_versions");
+    const o = await this.bucket.get(`${HISTORY_PREFIX}${path}/${id}`);
+    if (!o) throw new UserError(`NOT_FOUND: version '${id}' of '${path}' does not exist`);
+    return { path, id, content: await o.text() };
+  }
+
+  /** Puts an earlier version back (the current text is saved first). */
+  async restore(input, id, dryRun = false) {
+    const { path, content } = await this.readVersion(input, id);
+    const current = await this.bucket.get(path);
+    if (dryRun) return { dry_run: true, path, id, size_before: current?.size ?? null, size_after: bytes(content) };
+    if (current) await this.backup(current, await current.arrayBuffer(), "restore");
+    const put = await this.bucket.put(path, content, {
+      httpMetadata: { contentType: contentType(path) },
+      customMetadata: this.meta(current?.customMetadata?.ctime),
+    });
+    return { ...info(put), restored: id };
+  }
+
+  /**
+   * Name and text search, case-insensitive. Reads at most `maxScan` notes,
+   * newest first, to stay inside the free plan's subrequest and CPU limits.
+   */
+  async search(query, folder, limit = 20, maxScan = 200) {
+    const q = query.trim().toLowerCase();
+    if (!q) throw new UserError("INVALID_ARGUMENTS: query must not be empty");
+    const { files } = await this.list(folder, true);
+    const results = [];
+    for (const f of files) if (f.path.toLowerCase().includes(q)) results.push({ path: f.path, match: "name" });
+    const notes = files
+      .filter((f) => f.path.endsWith(".md"))
+      .sort((a, b) => b.modified.localeCompare(a.modified))
+      .slice(0, maxScan);
+    for (let i = 0; i < notes.length && results.length < limit; i += 25) {
+      const batch = await Promise.all(
+        notes.slice(i, i + 25).map(async (f) => ({ path: f.path, text: (await (await this.bucket.get(f.path))?.text()) ?? "" })),
+      );
+      for (const { path, text } of batch) {
+        const at = text.toLowerCase().indexOf(q);
+        if (at < 0 || results.some((r) => r.path === path)) continue;
+        const snippet = text.slice(Math.max(0, at - 80), at + q.length + 80).replace(/\s+/g, " ").trim();
+        results.push({ path, match: "content", snippet });
+      }
+    }
+    const total = files.filter((f) => f.path.endsWith(".md")).length;
+    return { results: results.slice(0, limit), notes_searched: notes.length, notes_total: total };
+  }
+}
