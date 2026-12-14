@@ -83,17 +83,22 @@ export const TOOLS = [
     }),
 
   tool("search_notes", "Search notes",
-    "Find notes whose name or text contains the query (case-insensitive, plain text, not a regex). " +
-    "Text search covers the 200 most recently changed notes; notes_searched and notes_total say how many were checked.",
+    "Find notes whose path or text contains every word of the query (case-insensitive substring match, " +
+    "not a regex; put \"quotes\" around a phrase). Searches the whole vault through an index that picks up " +
+    "device edits within about 5 minutes; best matches first. Results have a snippet around the first word. " +
+    "If `source` is 'scan', the index isn't ready and only the most recently changed notes were searched.",
     {
-      query: str("Text to look for", { maxLength: 200 }),
+      query: str("Words to look for; \"quoted phrase\" for exact text", { maxLength: 200 }),
       folder: opt(str("Only search this folder", { maxLength: 512 })),
       limit: opt({ type: "integer", minimum: 1, maximum: 50, description: "Most results to return (default 20)" }),
     },
     READ,
     async ({ args, vault }) => {
       const r = await vault.search(args.query, args.folder, args.limit ?? 20);
-      return { summary: `${r.results.length} match(es); searched ${r.notes_searched} of ${r.notes_total} notes`, data: r };
+      const scope = r.source === "index"
+        ? `whole vault, index updated ${r.index.synced}${r.index.pending ? `, ${r.index.pending} file(s) not indexed yet` : ""}`
+        : `index not ready; searched ${r.notes_searched} of ${r.notes_total} notes`;
+      return { summary: `${r.results.length} match(es) (${scope})`, data: r };
     }),
 
   tool("write_note", "Create or replace a note",
@@ -194,14 +199,15 @@ function addUrls(data, vaultName) {
   return data;
 }
 
-export async function runTool(t, rawArgs, settings, bucket) {
+/** `stores`: { bucket: the R2 binding, index: a SearchIndex or null }. */
+export async function runTool(t, rawArgs, settings, stores) {
   const started = Date.now();
   try {
     const args = checkArgs(t.properties, rawArgs);
     if (t.write && !settings.allowWrites && !args.dry_run) {
       throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
     }
-    const { summary, data } = await t.run({ args, vault: new Vault(bucket) });
+    const { summary, data } = await t.run({ args, vault: new Vault(stores.bucket, undefined, stores.index) });
     addUrls(data, settings.vaultName);
     console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
     return {
