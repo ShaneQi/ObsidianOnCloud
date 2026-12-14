@@ -1,0 +1,11 @@
+{
+  "name": "obsidian-on-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "r2": "node scripts/r2-edit.mjs"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  }
+}
