@@ -66,3 +66,18 @@ test("versions lists backups and reads one", async () => {
 test("unknown paths are 404", async () => {
   assert.equal((await call(new FakeR2(), "GET", "/mcp")).status, 404);
 });
+
+test("reindex runs one batch and says when it is done", async () => {
+  const { FakeD1 } = await import("./helpers/fake-d1.js");
+  const { SearchIndex } = await import("../src/search-index.js");
+  const b = new FakeR2();
+  for (let i = 0; i < 250; i++) await b.put(`N${i}.md`, `note ${i}`);
+  const index = new SearchIndex(new FakeD1());
+  const hit = (method = "POST") => handleWebApi(new Request("https://web-api/web/reindex", { method }), b, index);
+  assert.equal((await hit("GET")).status, 405);
+  const first = await (await hit()).json();
+  assert.deepEqual([first.indexed, first.pending, first.done], [200, 50, false]);
+  const second = await (await hit()).json();
+  assert.deepEqual([second.indexed, second.pending, second.done], [50, 0, true]);
+  assert.equal((await handleWebApi(new Request("https://web-api/web/reindex", { method: "POST" }), b, null)).status, 500);
+});

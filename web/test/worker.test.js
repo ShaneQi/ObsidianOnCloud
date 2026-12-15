@@ -97,3 +97,13 @@ test("a missing binding is a clear 500", async () => {
   assert.equal(res.status, 500);
   assert.match(await res.text(), /VAULT/);
 });
+
+test("reindex needs the X-Requested-With header and runs a batch", async () => {
+  const { FakeD1 } = await import("../../test/helpers/fake-d1.js");
+  const e = env({ SEARCH: new FakeD1() });
+  await e.VAULT.put("A.md", "one");
+  assert.equal((await req(e, "POST", "/api/reindex")).status, 403);
+  const r = await (await req(e, "POST", "/api/reindex", { headers: W })).json();
+  assert.equal(r.done, true);
+  assert.equal(r.indexed, 1);
+});

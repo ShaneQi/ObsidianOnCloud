@@ -2,10 +2,12 @@
 // the ObsidianVaultSync plugin (src/sync.js) on its own hostname. The plugin
 // calls /sync/* on whatever server URL it is given. Access service tokens only
 // (one per device); people's sign-ins are refused. To turn sync off, remove
-// the Worker's domain or its Access app.
+// the Worker's domain or its Access app. POST /sync/reindex runs one batch
+// of the search index rebuild (the plugin's "Rebuild search index" button).
 // /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { SearchIndex } from "./search-index.js";
+import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
 
 const text = (body, status) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -35,6 +37,7 @@ export default {
     if (!isServiceToken(claims)) return text("Sync needs an Access service token.\n", 403);
 
     const index = env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null;
+    if (pathname === "/sync/reindex") return reindexBatch(request, env.VAULT, index);
     return handleSync(request, env.VAULT, index);
   },
 };

@@ -23,3 +23,15 @@ test("sync Worker: service tokens only, same API", async () => {
   assert.equal(put.status, 200);
   assert.equal(await (await env.VAULT.get("A.md")).text(), "two");
 });
+
+test("sync Worker: /sync/reindex runs a batch for a service token, not for a person", async () => {
+  const { FakeD1 } = await import("./helpers/fake-d1.js");
+  const env = { ...ACCESS_ENV, VAULT: new FakeR2(), SEARCH: new FakeD1() };
+  await env.VAULT.put("A.md", "one");
+  const r = await call(syncWorker, env, "POST", "/sync/reindex", { token: SERVICE });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.deepEqual([j.files, j.indexed, j.pending, j.done], [1, 1, 0, true]);
+  assert.equal((await call(syncWorker, env, "POST", "/sync/reindex", { token: TOKEN })).status, 403);
+  assert.equal((await call(syncWorker, env, "POST", "/sync/reindex")).status, 401);
+});

@@ -32,6 +32,7 @@ const API_ROUTES = {
   "/api/move": "/web/move",
   "/api/versions": "/web/versions",
   "/api/version": "/web/version",
+  "/api/reindex": "/web/reindex",
 };
 
 // Request headers passed to the vault API; nothing else (no cookies, no JWT).
