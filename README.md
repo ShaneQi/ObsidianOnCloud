@@ -40,7 +40,7 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 - **Search covers the whole vault** through a D1 full-text index (SQLite FTS5 with the
   trigram tokenizer: case-insensitive substring matches, works for Chinese and other
   text without spaces). Writes made here update it at once. Sync uploads and deletes
-  through `/sync/*` do too. An hourly cron run
+  through `/sync/*` and the web editor do too. An hourly cron run (on the sync Worker)
   lists the bucket (skipping `.history/` and other hidden folders without listing
   them), compares each file's etag with the index, and re-reads only files that
   changed, so edits that bypass the Worker (Remotely Save, dashboard uploads) and any
@@ -48,7 +48,7 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
   reads at most 200 changed files; a bigger backlog (the first build) continues on the
   next runs, and until one run has covered every file, search falls back to scanning
   the 200 most recent notes in R2. A failed index update never fails a write.
-- **Reindex now:** open `https://<host>/reindex` (signed in through Access) and press
+- **Reindex now:** open `https://<sync host>/reindex` (signed in through Access) and press
   the button. The page runs one 200-file batch per request until nothing is pending, so
   a full rebuild takes minutes instead of hours of cron runs, and every request stays
   inside the free plan's limits. `POST /reindex` runs a single batch and answers its
@@ -90,7 +90,8 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) and
-the hourly cron trigger (`0 * * * *`) are in `wrangler.toml`.
+the bindings are in `wrangler.toml`; the hourly index cron is on the sync Worker
+(`wrangler.sync.toml`).
 
 ### 3. Connect Claude
 
@@ -108,7 +109,7 @@ curl -X POST https://<host>/mcp     # stopped by Access
 ## Authentication
 
 Cloudflare Access decides who gets in. The Worker verifies the Access JWT itself on
-every `/mcp` and `/reindex` request with the shared [`src/access.js`](src/access.js) (byte-identical
+every `/mcp` request with the shared [`src/access.js`](src/access.js) (byte-identical
 to MoinMoinMCP and OFCloudMCP): RS256 only, `kid` from
 `https://<team>/cdn-cgi/access/certs`, `iss`, `aud`, `exp`/`nbf` with 60 s leeway.
 Missing settings answer `500`; no or bad token answers `401` and logs
@@ -122,8 +123,6 @@ Missing settings answer `500`; no or bad token answers `401` and logs
 | Path | Auth | |
 |---|---|---|
 | `POST /mcp` | Access | MCP, stateless Streamable HTTP, JSON responses |
-| `GET /reindex` | Access, a person | Page that rebuilds the search index in 200-file batches until done |
-| `POST /reindex` | Access, a person | One batch; JSON `indexed`, `removed`, `pending`, `done` |
 | `GET /health`, `/healthz`, `/` | none | `ok` / a one-line description |
 
 ## Sync API (ObsidianVaultSync plugin, `obsidian-vault-sync` Worker)
@@ -142,7 +141,11 @@ Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
 | `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
 | `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
 | `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
+| `GET /reindex` | Access, a person | Page that rebuilds the search index in 200-file batches until done |
+| `POST /reindex` | Access, a person | One batch; JSON `indexed`, `removed`, `pending`, `done` |
 | `GET /health` | none | `ok` |
+
+The sync Worker also runs the hourly index cron (`wrangler.sync.toml`).
 
 Setup:
 
@@ -153,9 +156,12 @@ Setup:
 3. Zero Trust > Access > Applications: an application on that hostname (for example the
    "Service tokens" app, with the hostname as a destination) with a policy whose action
    is **Service Auth** and that includes those service tokens.
-4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (that app's AUD).
+4. For `/reindex`: add `<hostname>/reindex` as a destination of an Access app that lets
+   you in (for example oauth-manager).
+5. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`: both apps'
+   AUDs, comma-separated (service tokens' first, then the people app's).
    Check: `https://<hostname>/health` says `ok`.
-5. Put the hostname, Client ID and Secret in the plugin's settings on each device.
+6. Put the hostname, Client ID and Secret in the plugin's settings on each device.
 
 `/sync/*` refuses people's sign-ins (`403`): only a JWT that Access issued for a
 service token (no `email`, a `common_name`) gets in. `ALLOW_WRITES` does not apply to
@@ -170,8 +176,8 @@ share the vault code, so every write from any of them gets the same etag check,
 
 | Worker | Config | Entry | Serves | Auth |
 |---|---|---|---|---|
-| `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain), plus the index cron | Access, people (app oauth-manager) |
-| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com) | Access service tokens ("Service tokens" app) |
+| `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain) | Access, people (app oauth-manager) |
+| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*`, `/reindex` and the index cron on its own hostname (e.g. obsidian-vault-sync.shaneqi.com) | `/sync/*`: Access service tokens ("Service tokens" app); `/reindex`: a person (e.g. oauth-manager) |
 | `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (its own app) |
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
@@ -226,7 +232,9 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 
 | File | What |
 |---|---|
-| `src/index.js` | Routes, `/health`, Access check, config check, cron (`scheduled`) |
+| `src/index.js` | MCP Worker: routes, `/health`, Access check, config check |
+| `src/sync-worker.js` | Sync Worker: `/sync/*`, `/reindex`, cron (`scheduled`) |
+| `src/reindex.js` | Cron reconcile and the `/reindex` handler |
 | `src/access.js` | Shared Access JWT verification (keep identical to the other repos) |
 | `src/mcp.js` | Stateless JSON-RPC: `initialize` (with instructions), `ping`, `tools/list`, `tools/call` |
 | `src/tools.js` | Tool definitions, argument checks, `ALLOW_WRITES`, results, per-call log line |

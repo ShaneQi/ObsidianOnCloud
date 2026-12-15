@@ -18,10 +18,17 @@ bucket_name = "obsidian-kb"
 binding = "SEARCH"
 database_name = "obsidian-vault-index"
 
+# Hourly: index notes that changed in the bucket without going through the
+# Worker (Remotely Save, dashboard edits) and retry failed index updates.
+# Writes through any of the Workers (/mcp, /sync, the editor) are indexed immediately.
+[triggers]
+crons = ["0 * * * *"]
+
 [observability]
 enabled = true
 
 # Variables are managed in the Cloudflare dashboard, not here:
-# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (the AUD of the Access app covering its domain).
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD: the AUDs of the Access apps covering its
+# domain, comma-separated (service tokens on /sync/*, people on /reindex).
 [unsafe.metadata]
 keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { reconcile } from "../src/index.js";
+import worker from "../src/index.js";
+import syncWorker from "../src/sync-worker.js";
+import { reconcile } from "../src/reindex.js";
 import { SearchIndex, parseQuery } from "../src/search-index.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
 import { FakeD1 } from "./helpers/fake-d1.js";
@@ -203,7 +205,7 @@ test("the cron handler runs a reconcile", async () => {
   const { env, r2, paths } = setup();
   await r2.device("Cron.md", "scheduled indexing");
   const waits = [];
-  await worker.scheduled({ cron: "0 * * * *" }, env, { waitUntil: (p) => waits.push(p) });
+  await syncWorker.scheduled({ cron: "0 * * * *" }, env, { waitUntil: (p) => waits.push(p) });
   await Promise.all(waits);
   assert.deepEqual(await paths("scheduled"), ["Cron.md"]);
 });
@@ -221,7 +223,7 @@ test("/reindex runs batches until done, for a person's sign-in only", async () =
   const { signToken, TOKEN } = await import("./helpers/access.js");
   for (let i = 0; i < 450; i++) await r2.device(`R${i}.md`, `note ${i}`);
   const hit = (method, token = TOKEN) =>
-    worker.fetch(new Request("https://vault.example/reindex", { method, headers: { "Cf-Access-Jwt-Assertion": token } }), env);
+    syncWorker.fetch(new Request("https://vault-sync.example/reindex", { method, headers: { "Cf-Access-Jwt-Assertion": token } }), env);
 
   const page = await hit("GET");
   assert.equal(page.status, 200);
@@ -239,4 +241,11 @@ test("/reindex runs batches until done, for a person's sign-in only", async () =
   assert.equal((await hit("POST", service)).status, 403);
   assert.equal((await hit("POST", null)).status, 401);
   assert.equal((await hit("PUT")).status, 405);
+});
+
+test("the MCP Worker no longer has /reindex or a cron (they are on the sync Worker)", async () => {
+  const { env } = setup();
+  const res = await worker.fetch(new Request("https://vault.example/reindex", { method: "POST", headers: { "Cf-Access-Jwt-Assertion": TOKEN } }), env);
+  assert.equal(res.status, 404);
+  assert.equal(worker.scheduled, undefined);
 });
