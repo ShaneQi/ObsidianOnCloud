@@ -203,7 +203,7 @@ test("the cron handler runs a reconcile", async () => {
   const { env, r2, paths } = setup();
   await r2.device("Cron.md", "scheduled indexing");
   const waits = [];
-  await worker.scheduled({ cron: "*/5 * * * *" }, env, { waitUntil: (p) => waits.push(p) });
+  await worker.scheduled({ cron: "0 * * * *" }, env, { waitUntil: (p) => waits.push(p) });
   await Promise.all(waits);
   assert.deepEqual(await paths("scheduled"), ["Cron.md"]);
 });
@@ -214,4 +214,29 @@ test("search summary says what was searched", async () => {
   assert.match((await call("search_notes", { query: "x" })).summary, /index not ready; searched 1 of 1 notes/);
   await sync();
   assert.match((await call("search_notes", { query: "x" })).summary, /1 match\(es\) \(whole vault, index updated /);
+});
+
+test("/reindex runs batches until done, for a person's sign-in only", async () => {
+  const { env, r2 } = setup();
+  const { signToken, TOKEN } = await import("./helpers/access.js");
+  for (let i = 0; i < 450; i++) await r2.device(`R${i}.md`, `note ${i}`);
+  const hit = (method, token = TOKEN) =>
+    worker.fetch(new Request("https://vault.example/reindex", { method, headers: { "Cf-Access-Jwt-Assertion": token } }), env);
+
+  const page = await hit("GET");
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Reindex now/);
+
+  const batches = [];
+  for (let i = 0; i < 5; i++) {
+    const s = await (await hit("POST")).json();
+    batches.push([s.indexed, s.pending, s.done]);
+    if (s.done) break;
+  }
+  assert.deepEqual(batches, [[200, 250, false], [200, 50, false], [50, 0, true]]);
+
+  const service = await signToken({ email: undefined, common_name: "x.access", sub: "" });
+  assert.equal((await hit("POST", service)).status, 403);
+  assert.equal((await hit("POST", null)).status, 401);
+  assert.equal((await hit("PUT")).status, 405);
 });

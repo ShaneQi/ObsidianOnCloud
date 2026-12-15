@@ -20,10 +20,11 @@ bucket_name = "obsidian-kb"
 binding = "SEARCH"
 database_name = "obsidian-vault-index"
 
-# Every 5 minutes: index notes that changed in the bucket (device syncs,
-# deletions). Writes made through the Worker are indexed immediately.
+# Hourly: index notes that changed in the bucket without going through the
+# Worker (Remotely Save, dashboard edits) and retry failed index updates.
+# Writes made through the Worker (/mcp and /sync) are indexed immediately.
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["0 * * * *"]
 
 # Kept here so a deploy doesn't turn Workers logs off.
 [observability]
