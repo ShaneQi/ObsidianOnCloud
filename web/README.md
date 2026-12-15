@@ -77,10 +77,11 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
    the existing `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` secrets.
 2. Workers & Pages > `obsidian-vault-web` > Settings > Domains & Routes: add a custom
    domain, for example `obsidian-vault-web.shaneqi.com`.
-3. Zero Trust > Access > Applications: add a **self-hosted** application for that
-   domain with a policy that allows your email. Copy its **Application Audience (AUD) tag**.
-4. On `obsidian-vault-web`, set the variables `CF_ACCESS_TEAM_DOMAIN` (the team name,
-   e.g. `young-mouse-0b47`), `CF_ACCESS_AUD` (the AUD from step 3) and, optionally,
+3. Zero Trust > Access > Applications: put that domain behind an application whose
+   policy allows people (here it is a destination of `oauth-manager`, the MCP Worker's
+   app). Copy that app's **Application Audience (AUD) tag**.
+4. On `obsidian-vault-web`, set the variables `CF_ACCESS_TEAM_DOMAIN` (e.g.
+   `young-mouse-0b47.cloudflareaccess.com`), `CF_ACCESS_AUD` (the AUD from step 3) and, optionally,
    `VAULT_NAME` (shown in the header, e.g. `KB`).
 
 `workers_dev` and preview URLs stay off, so the custom domain behind Access is the only
