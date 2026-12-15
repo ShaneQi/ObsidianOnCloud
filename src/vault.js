@@ -226,25 +226,34 @@ export class Vault {
     return out.sort((a, b) => b.saved.localeCompare(a.saved) || b.id.localeCompare(a.id));
   }
 
-  async readVersion(input, id) {
+  async versionObject(input, id) {
     const path = visiblePath(input);
     if (typeof id !== "string" || !/^[0-9TZ-]+-[0-9a-f]{4}$/.test(id)) throw new UserError("INVALID_ARGUMENTS: id must come from list_note_versions");
     const o = await this.bucket.get(`${HISTORY_PREFIX}${path}/${id}`);
     if (!o) throw new UserError(`NOT_FOUND: version '${id}' of '${path}' does not exist`);
+    return { path, o };
+  }
+
+  async readVersion(input, id) {
+    const { path, o } = await this.versionObject(input, id);
     return { path, id, content: await o.text() };
   }
 
-  /** Puts an earlier version back (the current text is saved first). */
+  /**
+   * Puts an earlier version back (the current file is saved first). Copies the
+   * saved bytes unchanged, so images, PDFs and other binary files survive.
+   */
   async restore(input, id, dryRun = false) {
-    const { path, content } = await this.readVersion(input, id);
+    const { path, o } = await this.versionObject(input, id);
     const current = await this.bucket.get(path);
-    if (dryRun) return { dry_run: true, path, id, size_before: current?.size ?? null, size_after: bytes(content) };
+    if (dryRun) return { dry_run: true, path, id, size_before: current?.size ?? null, size_after: o.size };
+    const body = await o.arrayBuffer();
     if (current) await this.backup(current, await current.arrayBuffer(), "restore");
-    const put = await this.bucket.put(path, content, {
-      httpMetadata: { contentType: contentType(path) },
+    const put = await this.bucket.put(path, body, {
+      httpMetadata: o.httpMetadata?.contentType ? o.httpMetadata : { contentType: contentType(path) },
       customMetadata: this.meta(current?.customMetadata?.ctime),
     });
-    await this.reindex((ix) => ix.upsert(info(put), content));
+    await this.reindex((ix) => ix.upsert(info(put), isTextFile(path) ? new TextDecoder().decode(body) : null));
     return { ...info(put), restored: id };
   }
 

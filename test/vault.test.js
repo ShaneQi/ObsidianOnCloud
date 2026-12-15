@@ -108,6 +108,20 @@ test("every change keeps a copy that can be listed, read and restored", async ()
   assert.equal((await call("read_note", { path: "Moved.md" })).out.content, "v1\nv3");
 });
 
+test("restoring a binary file puts back the exact bytes and content type", async () => {
+  const { r2, call } = setup();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80]);
+  await r2.put("img/pic.png", png, { httpMetadata: { contentType: "image/png" } });
+  await call("delete_note", { path: "img/pic.png" });
+  const { out } = await call("list_note_versions", { path: "img/pic.png" });
+  const dry = await call("restore_note_version", { path: "img/pic.png", id: out.versions[0].id, dry_run: true });
+  assert.equal(dry.out.size_after, png.length);
+  await call("restore_note_version", { path: "img/pic.png", id: out.versions[0].id });
+  const back = r2.objects.get("img/pic.png");
+  assert.deepEqual([...back.bytes], [...png]);
+  assert.equal(back.httpMetadata.contentType, "image/png");
+});
+
 test("move refuses to overwrite and keeps metadata", async () => {
   const { call } = setup();
   await call("write_note", { path: "A.md", content: "a" });
