@@ -1,4 +1,4 @@
-// API for the ObsidianVaultWeb editor (github.com/ShaneQi/ObsidianVaultWeb).
+// API for the ObsidianVaultWebEditor editor (github.com/ShaneQi/ObsidianVaultWebEditor).
 // The web Worker reaches it only through a service binding to the WebApi
 // entrypoint (src/entry.js), never over the internet, so there is no Access
 // check here: the web Worker checks the person's Access sign-in itself.

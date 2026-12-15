@@ -1,6 +1,6 @@
 // Worker entry point (wrangler.toml main). The default export is the public
 // handler in src/index.js; WebApi is a named entrypoint that only Workers with
-// a service binding to it can call (the ObsidianVaultWeb editor). It lives in
+// a service binding to it can call (the ObsidianVaultWebEditor editor). It lives in
 // its own file because "cloudflare:workers" can't be imported under node --test.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import worker, { searchIndex } from "./index.js";
