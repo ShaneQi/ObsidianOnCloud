@@ -14,7 +14,8 @@ edits from devices and Claude instead of overwriting them.
   callouts, properties (front matter) and clickable task checkboxes.
   Edit, Read, and side-by-side Split views. Works on phones (the file list becomes a drawer).
 - Saves automatically about a second after you stop typing (or `Ctrl/Cmd+S`).
-- New note, rename or move, delete, download, and version history with restore.
+- New note, rename or move, delete, download, version history with restore, and
+  Rebuild search index (in the ⋯ menu).
 - Picks up changes from other devices every 30 seconds and when the tab comes back.
 
 Shortcuts: `Alt+N` new note, `Ctrl/Cmd+O` files, `Ctrl/Cmd+Shift+F` search,
@@ -53,6 +54,7 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 | `GET /api/search?q=` | `/web/search` (search_notes) |
 | `POST /api/move` | `/web/move` (move_note) |
 | `GET /api/versions?path=`, `/api/version?path=&id=` | `/web/versions`, `/web/version` |
+| `POST /api/reindex` | `/web/reindex` (one search index batch) |
 | `GET /api/config` | answered here: `{ vault, user }` |
 
 ## Security

@@ -11,7 +11,9 @@
 //   POST /web/move   {"from": P, "to": Q}        move_note (links not updated)
 //   GET  /web/versions?path=P                   list_note_versions
 //   GET  /web/version?path=P&id=ID              read_note_version
+//   POST /web/reindex                           one search index rebuild batch
 import { UserError } from "./errors.js";
+import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
 import { Vault } from "./vault.js";
 
@@ -23,6 +25,7 @@ const notAllowed = (allow) => new Response("Method not allowed\n", { status: 405
 export async function handleWebApi(request, bucket, index = null, now = () => new Date()) {
   const url = new URL(request.url);
   if (url.pathname.startsWith("/sync/")) return handleSync(request, bucket, index, now);
+  if (url.pathname === "/web/reindex") return reindexBatch(request, bucket, index);
   const vault = new Vault(bucket, now, index);
   const q = (name) => url.searchParams.get(name);
   try {

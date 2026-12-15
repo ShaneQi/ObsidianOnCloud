@@ -714,6 +714,26 @@ function highlightTerms(snippet, q) {
   return html;
 }
 
+/** Rebuilds the search index one batch (200 files) per request until done. */
+let reindexing = false;
+async function reindex() {
+  if (reindexing) return;
+  reindexing = true;
+  let total = 0;
+  try {
+    for (let i = 0; i < 1000; i++) {
+      const r = await api("POST", "/api/reindex");
+      total += r.indexed + r.removed;
+      toast(r.done ? `Search index is up to date (${total} file${total === 1 ? "" : "s"} updated).` : `Rebuilding search index… ${r.pending} left`, r.done ? 5000 : 60_000);
+      if (r.done) return;
+    }
+  } catch (e) {
+    showError(e, "Couldn't rebuild the search index");
+  } finally {
+    reindexing = false;
+  }
+}
+
 function showTab(which) {
   const search = which === "search";
   $("pane-files").hidden = search;
@@ -767,6 +787,7 @@ const closeMore = () => $("more").removeAttribute("open");
 $("act-rename").addEventListener("click", () => (closeMore(), renameOpen()));
 $("act-delete").addEventListener("click", () => (closeMore(), deleteOpen()));
 $("act-history").addEventListener("click", () => (closeMore(), showHistory()));
+$("act-reindex").addEventListener("click", () => (closeMore(), reindex()));
 $("act-download").addEventListener("click", () => {
   closeMore();
   if (!state.open) return;
