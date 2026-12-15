@@ -84,8 +84,8 @@ export const TOOLS = [
 
   tool("search_notes", "Search notes",
     "Find notes whose path or text contains every word of the query (case-insensitive substring match, " +
-    "not a regex; put \"quotes\" around a phrase). Searches the whole vault through an index that picks up " +
-    "device edits within about 5 minutes; best matches first. Results have a snippet around the first word. " +
+    "not a regex; put \"quotes\" around a phrase). Searches the whole vault through an index; edits synced by " +
+    "the Vault Merge Sync plugin are found at once, others within about an hour; best matches first. Results have a snippet around the first word. " +
     "If `source` is 'scan', the index isn't ready and only the most recently changed notes were searched.",
     {
       query: str("Words to look for; \"quoted phrase\" for exact text", { maxLength: 200 }),

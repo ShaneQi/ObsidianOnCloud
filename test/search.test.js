@@ -203,7 +203,7 @@ test("the cron handler runs a reconcile", async () => {
   const { env, r2, paths } = setup();
   await r2.device("Cron.md", "scheduled indexing");
   const waits = [];
-  await worker.scheduled({ cron: "*/5 * * * *" }, env, { waitUntil: (p) => waits.push(p) });
+  await worker.scheduled({ cron: "0 * * * *" }, env, { waitUntil: (p) => waits.push(p) });
   await Promise.all(waits);
   assert.deepEqual(await paths("scheduled"), ["Cron.md"]);
 });

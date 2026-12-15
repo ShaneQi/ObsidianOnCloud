@@ -14,7 +14,7 @@ and follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline).
 ```
 Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb" <--R2 binding-- Worker /mcp <-- Claude
                                                                   |                     |
-                                                     cron, every 5 min: changed files   | search_notes
+                                                     cron, hourly: changed files       | search_notes
                                                                   v                     v
                                                          D1 "obsidian-vault-index" (FTS5 trigram)
 ```
@@ -39,10 +39,12 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
   are in `.history/`; a merging sync plugin is planned.
 - **Search covers the whole vault** through a D1 full-text index (SQLite FTS5 with the
   trigram tokenizer: case-insensitive substring matches, works for Chinese and other
-  text without spaces). Writes made here update it at once. A cron run every 5 minutes
+  text without spaces). Writes made here update it at once. Sync uploads and deletes
+  through `/sync/*` do too. An hourly cron run
   lists the bucket (skipping `.history/` and other hidden folders without listing
   them), compares each file's etag with the index, and re-reads only files that
-  changed, so device edits and deletions reach search within about 5 minutes. A run
+  changed, so edits that bypass the Worker (Remotely Save, dashboard uploads) and any
+  failed index update reach search within the hour. A run
   reads at most 200 changed files; a bigger backlog (the first build) continues on the
   next runs, and until one run has covered every file, search falls back to scanning
   the 200 most recent notes in R2. A failed index update never fails a write.
@@ -84,7 +86,7 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 | `SYNC_ENABLED` | `false` | `true` turns on the `/sync/*` API for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin (service tokens only) |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) and
-the cron trigger (`*/5 * * * *`) are in `wrangler.toml`.
+the hourly cron trigger (`0 * * * *`) are in `wrangler.toml`.
 
 ### 3. Connect Claude
 
