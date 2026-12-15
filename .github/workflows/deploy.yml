@@ -1,4 +1,4 @@
-name: Deploy Worker
+name: Deploy Workers
 
 on:
   push:
@@ -24,10 +24,37 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Deploy
+      - name: Install web editor dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Test web editor
+        working-directory: web
+        run: npm test
+
+      # One repo, three Workers sharing src/: the MCP server, the /sync API for
+      # the plugin, and the web editor (web/, which builds its page first).
+      - name: Deploy obsidian-vault-sync
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4"
+          command: deploy -c wrangler.sync.toml
+
+      - name: Deploy obsidian-vault-mcp
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: deploy
+
+      - name: Deploy obsidian-vault-web
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          workingDirectory: web
           command: deploy

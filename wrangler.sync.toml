@@ -1,0 +1,27 @@
+# obsidian-vault-sync: the /sync API for the ObsidianVaultSync plugin
+# (src/sync-worker.js). Deploy with: npx wrangler deploy -c wrangler.sync.toml
+name = "obsidian-vault-sync"
+main = "src/sync-worker.js"
+compatibility_date = "2026-12-01"
+
+# Only its own custom domain (e.g. obsidian-vault-sync.shaneqi.com, added in the
+# dashboard, behind an Access app with a Service Auth policy) serves it. No
+# routes are listed here, so a deploy leaves the custom domain as it is.
+workers_dev = false
+preview_urls = false
+
+[[r2_buckets]]
+binding = "VAULT"
+bucket_name = "obsidian-kb"
+
+[[d1_databases]]
+binding = "SEARCH"
+database_name = "obsidian-vault-index"
+
+[observability]
+enabled = true
+
+# Variables are managed in the Cloudflare dashboard, not here:
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (the "Service tokens" app's AUD), SYNC_ENABLED.
+[unsafe.metadata]
+keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]
