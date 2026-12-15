@@ -3,12 +3,31 @@
 // calls /sync/* on whatever server URL it is given. Access service tokens only
 // (one per device); people's sign-ins are refused. To turn sync off, remove
 // the Worker's domain or its Access app. POST /sync/reindex runs one batch
-// of the search index rebuild (the plugin's "Rebuild search index" button).
+// of the search index rebuild (the plugin's "Rebuild search index" button);
+// the hourly cron (wrangler.sync.toml) runs the same batch.
 // /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { SearchIndex } from "./search-index.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
+
+const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
+
+/** One cron run: index what changed in the bucket since the last run. */
+export async function reconcile(env) {
+  const index = searchIndex(env);
+  if (!index) {
+    console.warn("search index: no SEARCH D1 binding; nothing to do");
+    return null;
+  }
+  const started = Date.now();
+  const stats = await index.reconcile(env.VAULT);
+  console.log(
+    `search index: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ` +
+    `${stats.pending} pending (${Date.now() - started} ms)`,
+  );
+  return stats;
+}
 
 const text = (body, status) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 
@@ -36,8 +55,12 @@ export default {
     }
     if (!isServiceToken(claims)) return text("Sync needs an Access service token.\n", 403);
 
-    const index = env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null;
+    const index = searchIndex(env);
     if (pathname === "/sync/reindex") return reindexBatch(request, env.VAULT, index);
     return handleSync(request, env.VAULT, index);
+  },
+
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(reconcile(env));
   },
 };

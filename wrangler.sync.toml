@@ -18,6 +18,12 @@ bucket_name = "obsidian-kb"
 binding = "SEARCH"
 database_name = "obsidian-vault-index"
 
+# Hourly: index notes that changed in the bucket without going through a
+# Worker (Remotely Save, dashboard edits) and retry failed index updates.
+# Writes made through the Workers (/mcp, /sync, the web editor) are indexed immediately.
+[triggers]
+crons = ["0 * * * *"]
+
 [observability]
 enabled = true
 

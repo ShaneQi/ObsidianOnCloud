@@ -101,6 +101,24 @@ export const TOOLS = [
       return { summary: `${r.results.length} match(es) (${scope})`, data: r };
     }),
 
+  tool("reindex_search", "Rebuild the search index",
+    "Bring the search index up to date with the vault: re-reads up to 200 changed files per call. " +
+    "Repeat while `done` is false. Only needed when search_notes misses recent edits; an hourly job does this anyway. " +
+    "Doesn't change any note.",
+    {},
+    { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    async ({ vault }) => {
+      if (!vault.index) throw new UserError("NO_INDEX: the server has no search index (SEARCH binding missing)");
+      const s = await vault.index.reconcile(vault.bucket);
+      const data = { files: s.files, indexed: s.indexed, removed: s.removed, pending: s.pending, done: s.pending === 0 };
+      return {
+        summary: data.done
+          ? `Search index up to date (${s.indexed} indexed, ${s.removed} removed this call)`
+          : `${s.indexed} indexed, ${s.removed} removed; ${s.pending} file(s) left: call again`,
+        data,
+      };
+    }),
+
   tool("write_note", "Create or replace a note",
     "Create a note, or replace a whole note. Replacing needs the `version` from read_note. " +
     "Prefer append_note or replace_in_note for small changes. The previous text is kept and can be restored.",

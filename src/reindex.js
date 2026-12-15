@@ -1,5 +1,5 @@
 // One batch of the search index rebuild, shared by every Worker that offers a
-// reindex: the MCP Worker's /reindex page, the sync Worker's /sync/reindex
+// reindex: the sync Worker's /sync/reindex
 // (plugin button) and the web editor's /api/reindex (menu item). A batch is
 // what one cron run does: re-read up to 200 changed files. Callers repeat it
 // until `done`, so each request stays inside the free plan's limits.
