@@ -1,9 +1,20 @@
 # ObsidianVaultMCP
 
-An MCP server that lets Claude read and edit an Obsidian vault kept in a Cloudflare
-R2 bucket, which the free [Remotely Save](https://github.com/remotely-save/remotely-save)
-plugin syncs to every device. It runs as a Cloudflare Worker behind Cloudflare Access,
-and follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline).
+A free cloud home for an Obsidian vault on Cloudflare: the vault lives in an R2 bucket,
+and one codebase deploys three Workers that read and write it, all behind Cloudflare Access:
+
+| Worker | Hostname | For |
+|---|---|---|
+| `obsidian-vault-mcp` | obsidian-vault-mcp.shaneqi.com | An MCP server for Claude (`/mcp`); follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline) |
+| `obsidian-vault-sync` | obsidian-vault-sync.shaneqi.com | The sync API (`/sync/*`) for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin on each device, plus the hourly search index cron |
+| `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault ([web/README.md](web/README.md)) |
+
+All three write through the same code: etag checks (no blind overwrites), a copy of the
+old version in `.history/`, and an immediate update of the D1 search index.
+The free [Remotely Save](https://github.com/remotely-save/remotely-save) plugin also
+works against the bucket, without merging (see "Remotely Save" below).
+
+MCP tools:
 
 - **Read tools:** `list_notes`, `read_note`, `search_notes`, `list_note_versions`, `read_note_version`,
   `reindex_search` (one search index batch; works with writes off)
@@ -13,38 +24,38 @@ and follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline).
 ## How it works
 
 ```
-Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb" <--R2 binding-- Worker /mcp <-- Claude
-                                                                  |                     |
-                                     sync Worker cron, hourly: changed files      | search_notes
-                                                                  v                     v
-                                                         D1 "obsidian-vault-index" (FTS5 trigram)
+Obsidian (Mac, iPhone, ...) --ObsidianVaultSync plugin--> obsidian-vault-sync  /sync/*  --+
+Browser ------------------------------------------------> obsidian-vault-web   /api/*   --+--> R2 bucket "obsidian-kb"
+Claude -------------------------------------------------> obsidian-vault-mcp   /mcp     --+         |
+                                                                                    |               | hourly cron
+                                                                                    +---------------+--> D1 "obsidian-vault-index"
+                                                                                       every write      (FTS5 trigram)
 ```
 
 - The bucket holds the vault as plain files, one object per file, keyed by vault path.
-  Remotely Save must run **without encryption** so the Worker can read the notes.
-- The Worker talks to R2 through a binding: no keys, no outbound calls.
-- **Edits reach devices** on their next sync. Remotely Save notices a change by the
-  object's last-modified time and size, or by its `mtime` metadata when "Use Accurate
-  MTime" is on; every write here sets `mtime` (seconds) and keeps `ctime`.
+  Nothing is encrypted, so the Workers can read the notes.
+- The Workers talk to R2 through a binding: no keys, no outbound calls.
+- **Edits reach devices** on their next sync. Every write sets `mtime` (seconds) and
+  keeps `ctime` metadata, which both the plugin and Remotely Save read.
   Notes and their metadata carry no writer mark (a deliberate exception to the
   guideline's "mark what you wrote"); `.history/` records each change's reason.
 - **No blind overwrites.** `write_note` and `delete_note` take the `version` (R2 etag)
   from `read_note` and refuse if the note changed since; `append_note` and
   `replace_in_note` re-read and write conditionally.
 - **Every change is undoable.** Before any change the old file is copied to
-  `.history/<path>/<time>-<id>`. Remotely Save never syncs paths that start with `.`,
-  so these copies stay on the server.
-- **Limit of the free plugin:** if a device edits a note and the server edits it
-  before that device syncs, Remotely Save keeps one whole copy (the newer, with
-  Accurate MTime on) and drops the other, with no conflict file. Server-side copies
-  are in `.history/`; a merging sync plugin is planned.
+  `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
+  stay on the server; `list_note_versions` and the web editor's History show them.
+- **Concurrent edits merge.** When a device and the server both changed a note, the
+  plugin merges them line by line on the device (3-way, against the last synced text);
+  edits to the same line stay side by side inside conflict markers. The web editor
+  merges the same way when its save finds a newer version.
 - **Search covers the whole vault** through a D1 full-text index (SQLite FTS5 with the
   trigram tokenizer: case-insensitive substring matches, works for Chinese and other
   text without spaces). Writes made here update it at once. Sync uploads and deletes
   through `/sync/*` do too. An hourly cron run (on the `obsidian-vault-sync` Worker)
   lists the bucket (skipping `.history/` and other hidden folders without listing
   them), compares each file's etag with the index, and re-reads only files that
-  changed, so edits that bypass the Worker (Remotely Save, dashboard uploads) and any
+  changed, so edits that bypass the Workers (Remotely Save, dashboard uploads) and any
   failed index update reach search within the hour. A run
   reads at most 200 changed files; a bigger backlog (the first build) continues on the
   next runs, and until one run has covered every file, search falls back to scanning
@@ -60,24 +71,19 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 
 ## Running it
 
-### 1. Bucket and devices
+### 1. Bucket
 
-1. Cloudflare dashboard > R2: create the bucket (`obsidian-kb`), and an R2 API token
-   with **Object Read & Write** on that bucket.
-2. In Obsidian on each device, install **Remotely Save**, choose **S3 or compatible**:
-   endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto`, bucket,
-   keys, **Path-Style** URLs, **Use Accurate MTime: Enable**, encryption password
-   **empty**, Bypass CORS on, auto run every 1 to 5 minutes, sync on save.
-   Details and the tests we ran: [docs/step1-sync-test.md](docs/step1-sync-test.md).
+Cloudflare dashboard > R2: create the bucket (`obsidian-kb`). Devices sync through the
+sync Worker (section "Sync API" below), so they need no R2 keys.
 
-### 2. Worker
+### 2. MCP Worker
 
 1. `npx wrangler login && npx wrangler deploy` (or push to `main`, see CI below).
    The first deploy creates the D1 database `obsidian-vault-index` (wrangler 4.45+
    provisions it by name; or create it first with `npx wrangler d1 create
    obsidian-vault-index`). The Workers create the tables on first use.
 2. Workers > `obsidian-vault-mcp` > Settings > Domains & Routes: add a custom domain,
-   e.g. `obsidian-mcp.example.com`. `workers.dev` and preview URLs stay off.
+   e.g. `obsidian-vault-mcp.shaneqi.com`. `workers.dev` and preview URLs stay off.
 3. Zero Trust > Access > Applications: add a self-hosted application for that
    hostname (same policy as the other MCP servers, e.g. "Cloudflare account members").
    Copy its **AUD tag**.
@@ -94,6 +100,8 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) are in
 `wrangler.toml`. The hourly cron trigger (`0 * * * *`) is in `wrangler.sync.toml`; the
 MCP Worker's `crons = []` removes the trigger it used to have.
+
+The sync and web Workers are set up in "Sync API" below and in [web/README.md](web/README.md).
 
 ### 3. Connect Claude
 
@@ -143,7 +151,7 @@ Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
 | `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
 | `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
 | `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
-| `POST /sync/reindex` | same | One search index rebuild batch (the plugin's "Rebuild search index"); JSON `indexed`, `pending`, `done` |
+| `POST /sync/reindex` | same | One search index rebuild batch (the plugin's "Rebuild server search index"); JSON `indexed`, `pending`, `done` |
 | `GET /health` | none | `ok` |
 
 Setup:
@@ -157,7 +165,10 @@ Setup:
    is **Service Auth** and that includes those service tokens.
 4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (that app's AUD).
    Check: `https://<hostname>/health` says `ok`.
-5. Put the hostname, Client ID and Secret in the plugin's settings on each device.
+5. Install the plugin with BRAT (`ShaneQi/ObsidianVaultSync`) and put the hostname,
+   Client ID and Secret in its settings on each device.
+
+There is no on/off variable: to stop sync, remove the Worker's domain or its Access app.
 
 `/sync/*` refuses people's sign-ins (`403`): only a JWT that Access issued for a
 service token (no `email`, a `common_name`) gets in. `ALLOW_WRITES` does not apply to
@@ -174,7 +185,19 @@ share the vault code, so every write from any of them gets the same etag check,
 |---|---|---|---|---|
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain) | Access, people (app oauth-manager) |
 | `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com), plus the hourly index cron | Access service tokens ("Service tokens" app) |
-| `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (its own app) |
+| `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (app oauth-manager) |
+
+Variables (set in the dashboard; deploys keep them):
+
+| Worker | Variables |
+|---|---|
+| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional) |
+| `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
+| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME` (optional) |
+
+Search index rebuild on demand, one 200-file batch per call, in every Worker: the
+`reindex_search` MCP tool, `POST /sync/reindex` (the plugin's "Rebuild server search
+index" command) and "Rebuild search index" in the editor's ⋯ menu.
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
 ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
@@ -188,18 +211,12 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 
 - Paths are vault-relative with the extension: `Daily/2026-12-14.md`.
 - Keep YAML front matter, `[[wikilinks]]` and `#tags`; `move_note` doesn't update links.
-- Remotely Save's default "abort if 50% of files change" protection stops syncs in a
-  tiny vault after one server edit; raise it while testing.
-- With "Use Accurate MTime" off, the plugin compares upload times, so an offline
-  edit loses to anything uploaded before it syncs. Turn it on.
-- Accurate MTime costs one R2 read per file per sync: at 1-minute syncs, about 700
-  notes reach the 10 M free reads a month. Sync every 5 minutes for larger vaults.
 - `search_notes`: every word of the query must appear in the path or text (substring,
   case-insensitive; `"quoted phrase"` for exact text); words of 3+ characters use the
   index and rank results by relevance, shorter words are checked with `LIKE`.
 - Free-plan cost of the index at 1,000 notes: each cron run reads ~1,000 D1 rows and
   makes 1 + (top-level folders) R2 list calls, about 290 k rows/day (limit 5 M) and
-  ~90 k list calls/month (Class A limit 1 M, shared with Remotely Save's own listing).
+  ~90 k list calls/month (Class A limit 1 M, shared with the plugin's manifest listing).
   Re-indexing a note writes a few rows (limit 100 k/day).
 
 ## Troubleshooting
@@ -215,12 +232,15 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 | `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; check the Worker's logs for `search index:` lines |
 | Plugin gets `404` on `/sync/*` | It still points at the MCP hostname; use the sync Worker's hostname |
 | `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
-| Edit not on the phone | It arrives on the phone's next sync; check Remotely Save's protection ratio |
+| Edit not on the phone | It arrives on the phone's next sync |
+| Plugin's "Rebuild server search index" says to update the Worker | The sync Worker predates `/sync/reindex`; redeploy it |
 
 ## Continuous integration
 
+`.github/workflows/test.yml` runs the tests on pull requests.
 `.github/workflows/deploy.yml`: every push to `main` (except Markdown-only) runs
-`npm test` and then `wrangler deploy`. Repository secrets: `CLOUDFLARE_API_TOKEN`
+`npm test` and then deploys all three Workers (`wrangler deploy`, `-c wrangler.sync.toml`,
+and `web/`). Repository secrets: `CLOUDFLARE_API_TOKEN`
 ("Edit Cloudflare Workers" template, plus **D1 Edit** if the database should be
 created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 
@@ -240,8 +260,22 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `scripts/r2-edit.mjs` | Edit the bucket over the S3 API (no packages) for sync tests |
 | `test/` | `node --test`; in-memory R2 fake, D1 fake on `node:sqlite` (FTS5), Access JWT helper |
 
-Remotely Save behaviour this relies on (verified in its source, v0.5.25, and on a Mac
-and iPhone in Dec 2026; recheck when upgrading the plugin):
+## Remotely Save
+
+Before the plugin, devices synced with Remotely Save straight to R2, and it still works:
+S3 mode, endpoint `https://<account-id>.r2.cloudflarestorage.com`, region `auto`, an R2
+token with Object Read & Write, Path-Style URLs, **Use Accurate MTime: Enable**, no
+encryption. Details: [docs/step1-sync-test.md](docs/step1-sync-test.md). Its limits:
+
+- No merging: when a device and the server both changed a note, it keeps the newer whole
+  file and drops the other, with no conflict file (the old copy is in `.history/` only if
+  a Worker made the change).
+- Its default "abort if 50% of files change" protection stops syncs in a tiny vault.
+- Accurate MTime costs one R2 read per file per sync (about 700 notes at 1-minute syncs
+  reach the 10 M free reads a month).
+
+Behaviour the Workers rely on (verified in its source, v0.5.25, and on a Mac and iPhone
+in Dec 2026; recheck when upgrading it):
 
 - Remote change detection: `LastModified` + size against its last-sync record;
   with Accurate MTime, a `HeadObject` per file reading `mtime`/`MTime` metadata
