@@ -149,6 +149,6 @@ test("the MCP Worker no longer serves /sync (that is obsidian-vault-sync)", asyn
   const { default: mcpWorker } = await import("../src/index.js");
   const { ACCESS_ENV: A, TOKEN: T } = await import("./helpers/access.js");
   const { FakeR2: R } = await import("./helpers/fake-r2.js");
-  const res = await mcpWorker.fetch(new Request("https://vault.example/sync/manifest", { headers: { "Cf-Access-Jwt-Assertion": T } }), { ...A, VAULT: new R(), SYNC_ENABLED: "true" });
+  const res = await mcpWorker.fetch(new Request("https://vault.example/sync/manifest", { headers: { "Cf-Access-Jwt-Assertion": T } }), { ...A, VAULT: new R() });
   assert.equal(res.status, 404);
 });

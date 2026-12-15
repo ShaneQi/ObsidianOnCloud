@@ -138,7 +138,7 @@ Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
 
 | Path | Auth | |
 |---|---|---|
-| `GET /sync/manifest` | Access service token + `SYNC_ENABLED` | Every synced file: path, etag, size, mtime |
+| `GET /sync/manifest` | Access service token | Every synced file: path, etag, size, mtime |
 | `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
 | `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
 | `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
@@ -153,8 +153,8 @@ Setup:
 3. Zero Trust > Access > Applications: an application on that hostname (for example the
    "Service tokens" app, with the hostname as a destination) with a policy whose action
    is **Service Auth** and that includes those service tokens.
-4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (that app's AUD)
-   and `SYNC_ENABLED=true`. Check: `https://<hostname>/health` says `ok`.
+4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (that app's AUD).
+   Check: `https://<hostname>/health` says `ok`.
 5. Put the hostname, Client ID and Secret in the plugin's settings on each device.
 
 `/sync/*` refuses people's sign-ins (`403`): only a JWT that Access issued for a
@@ -171,7 +171,7 @@ share the vault code, so every write from any of them gets the same etag check,
 | Worker | Config | Entry | Serves | Auth |
 |---|---|---|---|---|
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain), plus the index cron | Access, people (app oauth-manager) |
-| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com) | Access service tokens ("Service tokens" app), `SYNC_ENABLED` |
+| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com) | Access service tokens ("Service tokens" app) |
 | `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (its own app) |
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
@@ -211,7 +211,6 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 | `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
 | `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
 | `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; check the Worker's logs for `search index:` lines |
-| `/sync/*` answers `Sync is turned off` | Set `SYNC_ENABLED=true` on `obsidian-vault-sync` |
 | Plugin gets `404` on `/sync/*` | It still points at the MCP hostname; use the sync Worker's hostname |
 | `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
 | Edit not on the phone | It arrives on the phone's next sync; check Remotely Save's protection ratio |

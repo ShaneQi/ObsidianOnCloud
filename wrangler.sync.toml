@@ -22,6 +22,6 @@ database_name = "obsidian-vault-index"
 enabled = true
 
 # Variables are managed in the Cloudflare dashboard, not here:
-# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (the "Service tokens" app's AUD), SYNC_ENABLED.
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (the AUD of the Access app covering its domain).
 [unsafe.metadata]
 keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]
