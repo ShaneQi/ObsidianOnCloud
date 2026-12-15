@@ -229,13 +229,17 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 | `WRITES_DISABLED: …` | Set `ALLOW_WRITES=true` |
 | `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
 | `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
-| `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; check the Worker's logs for `search index:` lines |
+| `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; run `reindex_search`, or watch `npx wrangler tail obsidian-vault-sync` for `search index:` lines (Workers Logs are off, see below) |
 | Plugin gets `404` on `/sync/*` | It still points at the MCP hostname; use the sync Worker's hostname |
 | `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
 | Edit not on the phone | It arrives on the phone's next sync |
 | Plugin's "Rebuild server search index" says to update the Worker | The sync Worker predates `/sync/reindex`; redeploy it |
 
 ## Continuous integration
+
+Workers Logs are **off** in all three configs (`[observability] enabled = false`). Every deploy
+applies that setting, so a dashboard toggle lasts only until the next push; to turn logs on,
+change the configs. Live `wrangler tail` works either way.
 
 `.github/workflows/test.yml` runs the tests on pull requests.
 `.github/workflows/deploy.yml`: every push to `main` (except Markdown-only) runs
