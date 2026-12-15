@@ -25,9 +25,9 @@ database_name = "obsidian-vault-index"
 [triggers]
 crons = []
 
-# Kept here so a deploy doesn't turn Workers logs off.
+# Workers Logs off (Shane's choice). Every deploy applies this, so change it here, not in the dashboard.
 [observability]
-enabled = true
+enabled = false
 
 # Variables are managed in the Cloudflare dashboard, not here:
 # CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ALLOW_WRITES, OBSIDIAN_VAULT.
