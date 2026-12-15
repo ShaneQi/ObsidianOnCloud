@@ -1,7 +1,6 @@
-// API for the ObsidianVaultWebEditor editor (github.com/ShaneQi/ObsidianVaultWebEditor),
-// served by the obsidian-vault-web-api Worker (src/web-api-worker.js), which
-// only a service binding can reach. The editor Worker checks the person's
-// Access sign-in; there is no auth check here.
+// API for the web editor Worker (web/src/index.js), which runs this code
+// in-process after checking the person's Access sign-in; there is no auth
+// check here.
 //
 // File reads and writes are the /sync API (src/sync.js), unchanged: etag
 // conditions, .history/ backups and search index updates work the same as for

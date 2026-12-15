@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Vault</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 2 5v6l6 4 6-4V5z' fill='%237c5cff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar" aria-label="Vault">
+      <div class="side-head">
+        <strong id="vault-name">Vault</strong>
+        <span class="spacer"></span>
+        <button id="new-note" class="icon" title="New note (Alt+N)" aria-label="New note">＋</button>
+        <button id="refresh" class="icon" title="Refresh file list" aria-label="Refresh">⟳</button>
+      </div>
+      <div class="tabs" role="tablist">
+        <button id="tab-files" role="tab" aria-selected="true">Files</button>
+        <button id="tab-search" role="tab" aria-selected="false">Search</button>
+      </div>
+      <div id="pane-files" class="pane">
+        <input id="filter" type="search" placeholder="Filter by name" autocomplete="off" spellcheck="false">
+        <nav id="tree" class="tree"></nav>
+      </div>
+      <div id="pane-search" class="pane" hidden>
+        <form id="search-form">
+          <input id="search" type="search" placeholder="Search note text" autocomplete="off" spellcheck="false">
+        </form>
+        <div id="search-info" class="muted small"></div>
+        <ul id="results" class="results"></ul>
+      </div>
+    </aside>
+    <div id="scrim" class="scrim" hidden></div>
+    <main class="main">
+      <header class="bar">
+        <button id="menu" class="icon only-narrow" aria-label="Files">☰</button>
+        <div id="crumbs" class="crumbs"></div>
+        <span id="status" class="status muted small" aria-live="polite"></span>
+        <div class="modes" role="group" aria-label="View">
+          <button id="mode-edit" data-mode="edit" title="Edit">Edit</button>
+          <button id="mode-split" data-mode="split" class="only-wide" title="Edit and preview side by side">Split</button>
+          <button id="mode-preview" data-mode="preview" title="Preview">Read</button>
+        </div>
+        <details id="more" class="more">
+          <summary class="icon" aria-label="More actions">⋯</summary>
+          <div class="menu">
+            <button id="act-rename">Rename or move…</button>
+            <button id="act-history">Version history…</button>
+            <button id="act-download">Download</button>
+            <button id="act-delete" class="danger">Delete…</button>
+          </div>
+        </details>
+      </header>
+      <div id="banner" class="banner" hidden></div>
+      <section id="content" class="content mode-preview">
+        <div id="editor" class="editor"></div>
+        <article id="preview" class="preview"></article>
+        <div id="viewer" class="viewer" hidden></div>
+        <div id="empty" class="empty">
+          <p>Pick a note on the left, or press <kbd>＋</kbd> to start one.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="history" class="dialog">
+    <form method="dialog" class="dialog-head">
+      <strong>Version history</strong>
+      <span class="spacer"></span>
+      <button class="icon" aria-label="Close">✕</button>
+    </form>
+    <div class="history-body">
+      <ul id="versions" class="versions"></ul>
+      <div class="version-view">
+        <pre id="version-text" class="version-text muted">Pick a version to see it.</pre>
+        <div class="dialog-actions">
+          <button id="version-restore" disabled>Restore this version</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>

@@ -147,18 +147,21 @@ sync; it gates only the MCP write tools.
 ## Workers in this repo
 
 One codebase (`src/`), three Workers, each with its own config, all deployed by
-[`deploy.yml`](.github/workflows/deploy.yml). They share the vault code, so every write
-from any of them gets the same etag check, `.history/` backup and search index update.
+[`deploy.yml`](.github/workflows/deploy.yml). They bind the same R2 bucket and D1 index and
+share the vault code, so every write from any of them gets the same etag check,
+`.history/` backup and search index update.
 
 | Worker | Config | Entry | Serves | Auth |
 |---|---|---|---|---|
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain), plus the index cron | Access, people (app oauth-manager) |
 | `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on the same hostname, by a route | Access service tokens ("Service tokens" app), `SYNC_ENABLED` |
-| `obsidian-vault-web-api` | `wrangler.web-api.toml` | `src/web-api-worker.js` | no URL; a service binding from the [ObsidianVaultWebEditor](https://github.com/ShaneQi/ObsidianVaultWebEditor) Worker | none of its own: unreachable except by binding; the editor checks Access |
+| `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname | Access, people (its own app) |
 
-The web API ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
+The editor's page and setup are in [web/README.md](web/README.md). Its API
+([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
 `GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=` and
-`GET /web/version?path=&id=`.
+`GET /web/version?path=&id=`, run inside the editor Worker. The root package stays
+dependency-free; the editor's browser libraries live in `web/package.json`.
 
 Moving `/sync/*` to its own Worker without a gap for devices:
 
