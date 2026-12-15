@@ -1,14 +1,12 @@
 // Worker entry for obsidian-vault-mcp (wrangler.toml): verifies the Cloudflare
-// Access JWT (src/access.js), then serves MCP at POST /mcp. It still answers
-// /sync/* (service tokens, SYNC_ENABLED) until every device uses the
-// obsidian-vault-sync Worker's own hostname (src/sync-worker.js); then this
-// copy is removed. /, /health and /healthz need no token.
+// Access JWT (src/access.js), then serves MCP at POST /mcp. The sync API is
+// the obsidian-vault-sync Worker (src/sync-worker.js) on its own hostname.
+// /, /health and /healthz need no token.
 // The cron trigger keeps the D1 search index in step with the bucket, and
 // /reindex (a person's Access sign-in) runs it on demand.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
 import { SearchIndex } from "./search-index.js";
-import { handleSync } from "./sync.js";
 import { reindexPage } from "./reindex-page.js";
 
 export class ConfigError extends Error {}
@@ -23,14 +21,9 @@ export function settingsFrom(env) {
   }
   const writes = (env.ALLOW_WRITES ?? "false").trim().toLowerCase();
   if (writes !== "true" && writes !== "false") throw new ConfigError("ALLOW_WRITES must be true or false");
-  const sync = (env.SYNC_ENABLED ?? "false").trim().toLowerCase();
-  if (sync !== "true" && sync !== "false") throw new ConfigError("SYNC_ENABLED must be true or false");
   const vaultName = (env.OBSIDIAN_VAULT ?? "").trim();
-  return { allowWrites: writes === "true", syncEnabled: sync === "true", vaultName: vaultName || null };
+  return { allowWrites: writes === "true", vaultName: vaultName || null };
 }
-
-/** A JWT that Access issued for a service token (not a person's sign-in). */
-const isServiceToken = (claims) => !claims.email && typeof claims.common_name === "string" && claims.common_name !== "";
 
 function serverError(e) {
   if (!(e instanceof ConfigError)) throw e;
@@ -79,9 +72,8 @@ export default {
     const { pathname } = new URL(request.url);
     if (pathname === "/health" || pathname === "/healthz") return new Response("ok\n");
     if (pathname === "/") return new Response("Obsidian vault MCP connector. Use /mcp.\n");
-    const sync = pathname.startsWith("/sync/");
     const reindex = pathname === "/reindex";
-    if (pathname !== "/mcp" && !sync && !reindex) return new Response("Not found\n", { status: 404 });
+    if (pathname !== "/mcp" && !reindex) return new Response("Not found\n", { status: 404 });
 
     const config = accessConfig(env);
     if (!config) {
@@ -105,12 +97,6 @@ export default {
       settings = settingsFrom(env);
     } catch (e) {
       return serverError(e);
-    }
-
-    if (sync) {
-      if (!settings.syncEnabled) return new Response("Sync is turned off (SYNC_ENABLED).\n", { status: 403 });
-      if (!isServiceToken(claims)) return new Response("Sync needs an Access service token.\n", { status: 403 });
-      return handleSync(request, env.VAULT, searchIndex(env));
     }
 
     if (reindex) return handleReindex(request, env, claims);
