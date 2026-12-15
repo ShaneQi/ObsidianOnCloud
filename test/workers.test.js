@@ -17,6 +17,7 @@ test("sync Worker: service tokens only, SYNC_ENABLED, same API", async () => {
   assert.equal((await call(syncWorker, { ...env, SYNC_ENABLED: "maybe" }, "GET", "/sync/manifest", { token: SERVICE })).status, 500);
   assert.equal((await call(syncWorker, { ...env, CF_ACCESS_AUD: undefined }, "GET", "/sync/manifest", { token: SERVICE })).status, 500);
   assert.equal((await call(syncWorker, env, "GET", "/mcp", { token: SERVICE })).status, 404);
+  assert.equal((await call(syncWorker, env, "GET", "/health")).status, 200);
   const m = await call(syncWorker, env, "GET", "/sync/manifest", { token: SERVICE });
   assert.equal(m.status, 200);
   const etag = (await m.json()).files[0].etag;

@@ -1,7 +1,8 @@
 // Worker entry for obsidian-vault-mcp (wrangler.toml): verifies the Cloudflare
 // Access JWT (src/access.js), then serves MCP at POST /mcp. It still answers
-// /sync/* (service tokens, SYNC_ENABLED) until the obsidian-vault-sync Worker's
-// route takes that path over (src/sync-worker.js); then this copy is removed. /, /health and /healthz need no token.
+// /sync/* (service tokens, SYNC_ENABLED) until every device uses the
+// obsidian-vault-sync Worker's own hostname (src/sync-worker.js); then this
+// copy is removed. /, /health and /healthz need no token.
 // The cron trigger keeps the D1 search index in step with the bucket.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";

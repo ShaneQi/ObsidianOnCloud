@@ -154,8 +154,8 @@ share the vault code, so every write from any of them gets the same etag check,
 | Worker | Config | Entry | Serves | Auth |
 |---|---|---|---|---|
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain), plus the index cron | Access, people (app oauth-manager) |
-| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on the same hostname, by a route | Access service tokens ("Service tokens" app), `SYNC_ENABLED` |
-| `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname | Access, people (its own app) |
+| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com) | Access service tokens ("Service tokens" app), `SYNC_ENABLED` |
+| `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (its own app) |
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
 ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
@@ -165,14 +165,19 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 
 Moving `/sync/*` to its own Worker without a gap for devices:
 
-1. Deploy (merge). `obsidian-vault-sync` is created with no route; the MCP Worker still answers `/sync/*`.
-2. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (the "Service tokens"
-   app's AUD) and `SYNC_ENABLED=true`.
-3. Settings > Domains & Routes > Add route: `obsidian-vault-mcp.shaneqi.com/sync/*`, zone
-   shaneqi.com. A route on a path wins over the hostname's custom domain, so `/sync/*` now
-   reaches this Worker; devices and Access apps need no change.
-4. Then remove the `/sync` code path from `src/index.js` (and the "Service tokens" AUD from
-   the MCP Worker's `CF_ACCESS_AUD`).
+1. Deploy (merge). `obsidian-vault-sync` is created with no domain; the MCP Worker still
+   answers `/sync/*` on its hostname, so devices keep syncing.
+2. Workers > `obsidian-vault-sync` > Settings > Domains & Routes: add a custom domain,
+   for example `obsidian-vault-sync.shaneqi.com`.
+3. Zero Trust > Access > Applications > "Service tokens": add that hostname as a
+   destination (any path), or create a new self-hosted app for it with a **Service Auth**
+   policy that includes the device service tokens.
+4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (that app's AUD)
+   and `SYNC_ENABLED=true`. Check: `https://obsidian-vault-sync.shaneqi.com/health` says `ok`.
+5. In the ObsidianVaultSync plugin settings on each device, change the server URL to the
+   new hostname. The service token stays the same.
+6. When every device has moved, remove the `/sync` code path from `src/index.js` and the
+   `/sync/*` destination from the old Access app.
 
 ## Data notes from real use
 

@@ -1,8 +1,8 @@
 // Worker entry for obsidian-vault-sync (wrangler.sync.toml): the sync API for
-// the ObsidianVaultSync plugin (src/sync.js), served on the MCP Worker's
-// hostname by the route obsidian-vault-mcp.shaneqi.com/sync/*, so devices keep
-// the same URL. Access service tokens only (one per device); people's
-// sign-ins are refused. SYNC_ENABLED must be true.
+// the ObsidianVaultSync plugin (src/sync.js) on its own hostname. The plugin
+// calls /sync/* on whatever server URL it is given. Access service tokens only
+// (one per device); people's sign-ins are refused. SYNC_ENABLED must be true.
+// /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { SearchIndex } from "./search-index.js";
 import { handleSync } from "./sync.js";
@@ -15,7 +15,7 @@ const isServiceToken = (claims) => !claims.email && typeof claims.common_name ==
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (pathname === "/sync/health") return text("ok\n", 200);
+    if (pathname === "/health" || pathname === "/sync/health") return text("ok\n", 200);
     if (!pathname.startsWith("/sync/")) return text("Not found\n", 404);
 
     const config = accessConfig(env);

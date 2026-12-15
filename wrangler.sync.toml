@@ -4,10 +4,9 @@ name = "obsidian-vault-sync"
 main = "src/sync-worker.js"
 compatibility_date = "2026-12-01"
 
-# Served on the MCP Worker's hostname at /sync/* by a route, so devices keep
-# their URL and the "Service tokens" Access app keeps covering it. The route is
-# added in the dashboard (Settings > Domains & Routes) once the variables below
-# are set; no routes are listed here, so a deploy leaves it as it is.
+# Only its own custom domain (e.g. obsidian-vault-sync.shaneqi.com, added in the
+# dashboard, behind an Access app with a Service Auth policy) serves it. No
+# routes are listed here, so a deploy leaves the custom domain as it is.
 workers_dev = false
 preview_urls = false
 

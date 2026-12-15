@@ -74,7 +74,7 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 1. Merge to `main`: the repo's deploy workflow tests and deploys all three Workers with
    the existing `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` secrets.
 2. Workers & Pages > `obsidian-vault-web` > Settings > Domains & Routes: add a custom
-   domain, for example `vault.shaneqi.com`.
+   domain, for example `obsidian-vault-web.shaneqi.com`.
 3. Zero Trust > Access > Applications: add a **self-hosted** application for that
    domain with a policy that allows your email. Copy its **Application Audience (AUD) tag**.
 4. On `obsidian-vault-web`, set the variables `CF_ACCESS_TEAM_DOMAIN` (the team name,
