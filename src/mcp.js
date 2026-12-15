@@ -12,8 +12,8 @@ export const INSTRUCTIONS =
   "Edits reach devices on their next sync, and a device that edited the same note before syncing may keep its " +
   "own copy: tell the user what you changed. Every change keeps the previous text; use list_note_versions and " +
   "restore_note_version to undo. move_note does not update links. Confirm deletions with the user. " +
-  "search_notes finds notes containing every word of the query anywhere in the vault; device edits reach it within " +
-  "about 5 minutes. Give the user the url fields " +
+  "search_notes finds notes containing every word of the query anywhere in the vault; device edits synced by the " +
+  "Vault Merge Sync plugin reach it at once. Give the user the url fields " +
   "(obsidian:// links) to open notes.";
 
 const json = (body, status = 200) =>
