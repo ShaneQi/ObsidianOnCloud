@@ -1,5 +1,5 @@
 name = "obsidian-vault-mcp"
-main = "src/index.js"
+main = "src/entry.js"
 compatibility_date = "2026-12-01"
 
 # Only the custom domain (added in the dashboard, behind Cloudflare Access)

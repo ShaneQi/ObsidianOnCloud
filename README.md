@@ -144,6 +144,19 @@ Setup:
 service token (no `email`, a `common_name`) gets in. `ALLOW_WRITES` does not apply to
 sync; it gates only the MCP write tools.
 
+## Web editor API (ObsidianVaultWeb)
+
+The [ObsidianVaultWeb](https://github.com/ShaneQi/ObsidianVaultWeb) editor is a separate
+Worker. It reaches this one only through a **service binding** to the named entrypoint
+`WebApi` ([`src/entry.js`](src/entry.js), [`src/web-api.js`](src/web-api.js)), never over
+the internet, so the entrypoint has no Access check of its own: the web Worker checks the
+person's Access sign-in. Without a Worker bound to it, nothing can call it.
+
+Through the binding the web Worker gets the `/sync/*` API above unchanged (etag
+conditions, `.history/` backups, search index updates), whatever `SYNC_ENABLED` says,
+plus `GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=`
+and `GET /web/version?path=&id=`. `ALLOW_WRITES` does not apply to it.
+
 ## Data notes from real use
 
 (Also in the MCP `instructions`.)

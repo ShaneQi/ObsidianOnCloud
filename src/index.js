@@ -36,7 +36,7 @@ function serverError(e) {
 }
 
 /** The search index, if the SEARCH D1 binding exists (search falls back to a scan without it). */
-const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
+export const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
 
 /** One cron run: index what changed in the bucket since the last run. */
 export async function reconcile(env) {
