@@ -144,18 +144,32 @@ Setup:
 service token (no `email`, a `common_name`) gets in. `ALLOW_WRITES` does not apply to
 sync; it gates only the MCP write tools.
 
-## Web editor API (ObsidianVaultWebEditor)
+## Workers in this repo
 
-The [ObsidianVaultWebEditor](https://github.com/ShaneQi/ObsidianVaultWebEditor) editor is a separate
-Worker. It reaches this one only through a **service binding** to the named entrypoint
-`WebApi` ([`src/entry.js`](src/entry.js), [`src/web-api.js`](src/web-api.js)), never over
-the internet, so the entrypoint has no Access check of its own: the web Worker checks the
-person's Access sign-in. Without a Worker bound to it, nothing can call it.
+One codebase (`src/`), three Workers, each with its own config, all deployed by
+[`deploy.yml`](.github/workflows/deploy.yml). They share the vault code, so every write
+from any of them gets the same etag check, `.history/` backup and search index update.
 
-Through the binding the web Worker gets the `/sync/*` API above unchanged (etag
-conditions, `.history/` backups, search index updates), whatever `SYNC_ENABLED` says,
-plus `GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=`
-and `GET /web/version?path=&id=`. `ALLOW_WRITES` does not apply to it.
+| Worker | Config | Entry | Serves | Auth |
+|---|---|---|---|---|
+| `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain), plus the index cron | Access, people (app oauth-manager) |
+| `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on the same hostname, by a route | Access service tokens ("Service tokens" app), `SYNC_ENABLED` |
+| `obsidian-vault-web-api` | `wrangler.web-api.toml` | `src/web-api-worker.js` | no URL; a service binding from the [ObsidianVaultWebEditor](https://github.com/ShaneQi/ObsidianVaultWebEditor) Worker | none of its own: unreachable except by binding; the editor checks Access |
+
+The web API ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
+`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=` and
+`GET /web/version?path=&id=`.
+
+Moving `/sync/*` to its own Worker without a gap for devices:
+
+1. Deploy (merge). `obsidian-vault-sync` is created with no route; the MCP Worker still answers `/sync/*`.
+2. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (the "Service tokens"
+   app's AUD) and `SYNC_ENABLED=true`.
+3. Settings > Domains & Routes > Add route: `obsidian-vault-mcp.shaneqi.com/sync/*`, zone
+   shaneqi.com. A route on a path wins over the hostname's custom domain, so `/sync/*` now
+   reaches this Worker; devices and Access apps need no change.
+4. Then remove the `/sync` code path from `src/index.js` (and the "Service tokens" AUD from
+   the MCP Worker's `CF_ACCESS_AUD`).
 
 ## Data notes from real use
 

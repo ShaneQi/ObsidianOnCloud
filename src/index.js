@@ -1,7 +1,7 @@
-// Worker entry: verifies the Cloudflare Access JWT (src/access.js), then
-// serves MCP at POST /mcp and, when SYNC_ENABLED is true, the sync API for the
-// ObsidianVaultSync plugin at /sync/* (src/sync.js) to Access service tokens
-// only. /, /health and /healthz need no token.
+// Worker entry for obsidian-vault-mcp (wrangler.toml): verifies the Cloudflare
+// Access JWT (src/access.js), then serves MCP at POST /mcp. It still answers
+// /sync/* (service tokens, SYNC_ENABLED) until the obsidian-vault-sync Worker's
+// route takes that path over (src/sync-worker.js); then this copy is removed. /, /health and /healthz need no token.
 // The cron trigger keeps the D1 search index in step with the bucket.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
@@ -36,7 +36,7 @@ function serverError(e) {
 }
 
 /** The search index, if the SEARCH D1 binding exists (search falls back to a scan without it). */
-export const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
+const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
 
 /** One cron run: index what changed in the bucket since the last run. */
 export async function reconcile(env) {

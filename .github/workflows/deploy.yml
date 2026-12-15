@@ -1,4 +1,4 @@
-name: Deploy Worker
+name: Deploy Workers
 
 on:
   push:
@@ -24,7 +24,25 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Deploy
+      # One repo, three Workers sharing src/: the MCP server, the /sync API for
+      # the plugin, and the web editor's API (no URL, service binding only).
+      - name: Deploy obsidian-vault-web-api
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: deploy -c wrangler.web-api.toml
+
+      - name: Deploy obsidian-vault-sync
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: deploy -c wrangler.sync.toml
+
+      - name: Deploy obsidian-vault-mcp
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
