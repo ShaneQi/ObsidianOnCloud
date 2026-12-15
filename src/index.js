@@ -2,11 +2,13 @@
 // serves MCP at POST /mcp and, when SYNC_ENABLED is true, the sync API for the
 // ObsidianVaultSync plugin at /sync/* (src/sync.js) to Access service tokens
 // only. /, /health and /healthz need no token.
-// The cron trigger keeps the D1 search index in step with the bucket.
+// The cron trigger keeps the D1 search index in step with the bucket, and
+// /reindex (a person's Access sign-in) runs it on demand.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
 import { SearchIndex } from "./search-index.js";
 import { handleSync } from "./sync.js";
+import { reindexPage } from "./reindex-page.js";
 
 export class ConfigError extends Error {}
 
@@ -38,7 +40,7 @@ function serverError(e) {
 /** The search index, if the SEARCH D1 binding exists (search falls back to a scan without it). */
 const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
 
-/** One cron run: index what changed in the bucket since the last run. */
+/** One cron run (or one /reindex batch): index what changed in the bucket since the last run. */
 export async function reconcile(env) {
   const index = searchIndex(env);
   if (!index) {
@@ -54,13 +56,31 @@ export async function reconcile(env) {
   return stats;
 }
 
+/**
+ * GET /reindex: a page that keeps POSTing /reindex until nothing is pending.
+ * POST /reindex: one batch (the cron's 200 files), answering its numbers.
+ * Each batch is its own request, so each stays inside the free plan's
+ * per-request limits however big the vault is. People only (not service tokens).
+ */
+async function handleReindex(request, env, claims) {
+  if (!claims.email) return new Response("Reindexing needs a person's Access sign-in.\n", { status: 403 });
+  if (request.method === "GET") {
+    return new Response(reindexPage, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  if (request.method !== "POST") return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET, POST" } });
+  const stats = await reconcile(env);
+  if (!stats) return Response.json({ error: "The SEARCH D1 binding is missing; there is no index to build." }, { status: 500 });
+  return Response.json({ ...stats, done: stats.pending === 0 }, { headers: { "Cache-Control": "no-store" } });
+}
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname === "/health" || pathname === "/healthz") return new Response("ok\n");
     if (pathname === "/") return new Response("Obsidian vault MCP connector. Use /mcp.\n");
     const sync = pathname.startsWith("/sync/");
-    if (pathname !== "/mcp" && !sync) return new Response("Not found\n", { status: 404 });
+    const reindex = pathname === "/reindex";
+    if (pathname !== "/mcp" && !sync && !reindex) return new Response("Not found\n", { status: 404 });
 
     const config = accessConfig(env);
     if (!config) {
@@ -91,6 +111,8 @@ export default {
       if (!isServiceToken(claims)) return new Response("Sync needs an Access service token.\n", { status: 403 });
       return handleSync(request, env.VAULT, searchIndex(env));
     }
+
+    if (reindex) return handleReindex(request, env, claims);
 
     if (request.method !== "POST") {
       return new Response("Method not allowed\n", { status: 405, headers: { Allow: "POST" } });
