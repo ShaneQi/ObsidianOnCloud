@@ -52,7 +52,10 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
   the button. The page runs one 200-file batch per request until nothing is pending, so
   a full rebuild takes minutes instead of hours of cron runs, and every request stays
   inside the free plan's limits. `POST /reindex` runs a single batch and answers its
-  numbers as JSON (`indexed`, `removed`, `pending`, `done`).
+  numbers as JSON (`indexed`, `removed`, `pending`, `done`). The same batch is also
+  `POST /sync/reindex` on the sync Worker (the plugin's "Rebuild search index" command, for
+  service tokens) and "Rebuild search index" in the web editor's menu. The hourly cron stays
+  on the MCP Worker only.
 - Stateful: the bucket holds the vault; the D1 index can be rebuilt from it at any
   time (delete its tables, the next cron run rebuilds them).
 
@@ -142,6 +145,7 @@ Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
 | `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
 | `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
 | `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
+| `POST /sync/reindex` | same | One search index rebuild batch (the plugin's "Rebuild search index"); JSON `indexed`, `pending`, `done` |
 | `GET /health` | none | `ok` |
 
 Setup:
@@ -176,8 +180,8 @@ share the vault code, so every write from any of them gets the same etag check,
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
 ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
-`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=` and
-`GET /web/version?path=&id=`, run inside the editor Worker. The root package stays
+`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=`,
+`GET /web/version?path=&id=` and `POST /web/reindex`, run inside the editor Worker. The root package stays
 dependency-free; the editor's browser libraries live in `web/package.json`.
 
 ## Data notes from real use
