@@ -7,7 +7,7 @@ import { ACCESS_ENV, TOKEN, signToken } from "./helpers/access.js";
 // What Access issues for a service token: no email, common_name = client id.
 const SERVICE = await signToken({ email: undefined, common_name: "abc123.access", sub: "" });
 
-const env = (extra = {}) => ({ ...ACCESS_ENV, VAULT: new FakeR2(), SYNC_ENABLED: "true", ...extra });
+const env = (extra = {}) => ({ ...ACCESS_ENV, VAULT: new FakeR2(), ...extra });
 
 async function req(e, method, path, { body, headers = {}, token = SERVICE } = {}) {
   const res = await worker.fetch(
@@ -25,11 +25,9 @@ async function req(e, method, path, { body, headers = {}, token = SERVICE } = {}
 
 const file = (p) => `/sync/file?path=${encodeURIComponent(p)}`;
 
-test("sync needs SYNC_ENABLED and a service token", async () => {
-  assert.equal((await req(env({ SYNC_ENABLED: undefined }), "GET", "/sync/manifest")).status, 403);
+test("sync needs a service token", async () => {
   assert.equal((await req(env(), "GET", "/sync/manifest", { token: TOKEN })).status, 403, "a person's sign-in is refused");
   assert.equal((await req(env(), "GET", "/sync/manifest", { token: null })).status, 401);
-  assert.equal((await req(env({ SYNC_ENABLED: "maybe" }), "GET", "/sync/manifest")).status, 500);
   assert.equal((await req(env(), "GET", "/sync/manifest")).status, 200);
 });
 

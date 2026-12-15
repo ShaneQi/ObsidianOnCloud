@@ -1,7 +1,8 @@
 // Worker entry for obsidian-vault-sync (wrangler.sync.toml): the sync API for
 // the ObsidianVaultSync plugin (src/sync.js) on its own hostname. The plugin
 // calls /sync/* on whatever server URL it is given. Access service tokens only
-// (one per device); people's sign-ins are refused. SYNC_ENABLED must be true.
+// (one per device); people's sign-ins are refused. To turn sync off, remove
+// the Worker's domain or its Access app.
 // /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { SearchIndex } from "./search-index.js";
@@ -21,8 +22,6 @@ export default {
     const config = accessConfig(env);
     if (!config) return text("Server is missing its Cloudflare Access settings (CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).\n", 500);
     if (!env.VAULT || typeof env.VAULT.get !== "function") return text("Server configuration error: the VAULT R2 bucket binding is missing\n", 500);
-    const sync = (env.SYNC_ENABLED ?? "false").trim().toLowerCase();
-    if (sync !== "true" && sync !== "false") return text("Server configuration error: SYNC_ENABLED must be true or false\n", 500);
 
     const token = accessToken(request);
     if (!token) return new Response("Unauthorized\n", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
@@ -33,7 +32,6 @@ export default {
       console.warn(`access denied: ${e?.message ?? e}`);
       return new Response("Unauthorized\n", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
     }
-    if (sync !== "true") return text("Sync is turned off (SYNC_ENABLED).\n", 403);
     if (!isServiceToken(claims)) return text("Sync needs an Access service token.\n", 403);
 
     const index = env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null;

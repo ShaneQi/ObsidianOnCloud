@@ -8,13 +8,11 @@ const SERVICE = await signToken({ email: undefined, common_name: "abc123.access"
 const call = (w, env, method, path, { token, headers = {}, body } = {}) =>
   w.fetch(new Request(`https://obsidian-vault-mcp.example${path}`, { method, body, headers: { ...(token && { "Cf-Access-Jwt-Assertion": token }), ...headers } }), env);
 
-test("sync Worker: service tokens only, SYNC_ENABLED, same API", async () => {
-  const env = { ...ACCESS_ENV, VAULT: new FakeR2(), SYNC_ENABLED: "true" };
+test("sync Worker: service tokens only, same API", async () => {
+  const env = { ...ACCESS_ENV, VAULT: new FakeR2() };
   await env.VAULT.put("A.md", "one");
   assert.equal((await call(syncWorker, env, "GET", "/sync/manifest")).status, 401);
   assert.equal((await call(syncWorker, env, "GET", "/sync/manifest", { token: TOKEN })).status, 403, "a person's sign-in is refused");
-  assert.equal((await call(syncWorker, { ...env, SYNC_ENABLED: "false" }, "GET", "/sync/manifest", { token: SERVICE })).status, 403);
-  assert.equal((await call(syncWorker, { ...env, SYNC_ENABLED: "maybe" }, "GET", "/sync/manifest", { token: SERVICE })).status, 500);
   assert.equal((await call(syncWorker, { ...env, CF_ACCESS_AUD: undefined }, "GET", "/sync/manifest", { token: SERVICE })).status, 500);
   assert.equal((await call(syncWorker, env, "GET", "/mcp", { token: SERVICE })).status, 404);
   assert.equal((await call(syncWorker, env, "GET", "/health")).status, 200);
