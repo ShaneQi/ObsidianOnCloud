@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.js";
+import worker from "../src/sync-worker.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
 import { ACCESS_ENV, TOKEN, signToken } from "./helpers/access.js";
 

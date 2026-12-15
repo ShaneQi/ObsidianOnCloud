@@ -88,7 +88,6 @@ Obsidian (Mac, iPhone, ...) --Remotely Save (S3 mode)--> R2 bucket "obsidian-kb"
 | `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
-| `SYNC_ENABLED` | `false` | `true` turns on the `/sync/*` API for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin (service tokens only) |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) and
 the hourly cron trigger (`0 * * * *`) are in `wrangler.toml`.
@@ -109,7 +108,7 @@ curl -X POST https://<host>/mcp     # stopped by Access
 ## Authentication
 
 Cloudflare Access decides who gets in. The Worker verifies the Access JWT itself on
-every `/mcp` and `/sync/*` request with the shared [`src/access.js`](src/access.js) (byte-identical
+every `/mcp` and `/reindex` request with the shared [`src/access.js`](src/access.js) (byte-identical
 to MoinMoinMCP and OFCloudMCP): RS256 only, `kid` from
 `https://<team>/cdn-cgi/access/certs`, `iss`, `aud`, `exp`/`nbf` with 60 s leeway.
 Missing settings answer `500`; no or bad token answers `401` and logs
@@ -123,31 +122,40 @@ Missing settings answer `500`; no or bad token answers `401` and logs
 | Path | Auth | |
 |---|---|---|
 | `POST /mcp` | Access | MCP, stateless Streamable HTTP, JSON responses |
-| `GET /sync/manifest` | Access service token + `SYNC_ENABLED` | Every synced file: path, etag, size, mtime |
-| `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
-| `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
-| `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
 | `GET /reindex` | Access, a person | Page that rebuilds the search index in 200-file batches until done |
 | `POST /reindex` | Access, a person | One batch; JSON `indexed`, `removed`, `pending`, `done` |
 | `GET /health`, `/healthz`, `/` | none | `ok` / a one-line description |
 
-## Sync API (ObsidianVaultSync plugin)
+## Sync API (ObsidianVaultSync plugin, `obsidian-vault-sync` Worker)
 
 The [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin replaces
 Remotely Save: it merges concurrent edits (3-way merge on the device) instead of keeping
-the newer file. The Worker side ([`src/sync.js`](src/sync.js)) only lists, reads and
+the newer file. The `obsidian-vault-sync` Worker ([`src/sync-worker.js`](src/sync-worker.js),
+[`src/sync.js`](src/sync.js)), on its own hostname, only lists, reads and
 writes with etag conditions, so no change is overwritten unseen. Sync writes keep
 Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
 (reason `sync` or `sync-delete`), so `list_note_versions` covers them too.
+
+| Path | Auth | |
+|---|---|---|
+| `GET /sync/manifest` | Access service token + `SYNC_ENABLED` | Every synced file: path, etag, size, mtime |
+| `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
+| `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
+| `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
+| `GET /health` | none | `ok` |
 
 Setup:
 
 1. Zero Trust > Access > Service credentials > **Service Tokens**: create one per device
    (for example `obsidian-mac`, `obsidian-iphone`). Copy the Client ID and Secret.
-2. Zero Trust > Access > Applications > this Worker's application > Policies: add a
-   policy with action **Service Auth** that includes those service tokens.
-3. Set `SYNC_ENABLED=true` on the Worker.
-4. Put the host, Client ID and Secret in the plugin's settings on each device.
+2. Workers > `obsidian-vault-sync` > Settings > Domains & Routes: add a custom domain,
+   for example `obsidian-vault-sync.shaneqi.com`.
+3. Zero Trust > Access > Applications: an application on that hostname (for example the
+   "Service tokens" app, with the hostname as a destination) with a policy whose action
+   is **Service Auth** and that includes those service tokens.
+4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (that app's AUD)
+   and `SYNC_ENABLED=true`. Check: `https://<hostname>/health` says `ok`.
+5. Put the hostname, Client ID and Secret in the plugin's settings on each device.
 
 `/sync/*` refuses people's sign-ins (`403`): only a JWT that Access issued for a
 service token (no `email`, a `common_name`) gets in. `ALLOW_WRITES` does not apply to
@@ -171,22 +179,6 @@ The editor's page and setup are in [web/README.md](web/README.md). Its API
 `GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=` and
 `GET /web/version?path=&id=`, run inside the editor Worker. The root package stays
 dependency-free; the editor's browser libraries live in `web/package.json`.
-
-Moving `/sync/*` to its own Worker without a gap for devices:
-
-1. Deploy (merge). `obsidian-vault-sync` is created with no domain; the MCP Worker still
-   answers `/sync/*` on its hostname, so devices keep syncing.
-2. Workers > `obsidian-vault-sync` > Settings > Domains & Routes: add a custom domain,
-   for example `obsidian-vault-sync.shaneqi.com`.
-3. Zero Trust > Access > Applications > "Service tokens": add that hostname as a
-   destination (any path), or create a new self-hosted app for it with a **Service Auth**
-   policy that includes the device service tokens.
-4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (that app's AUD)
-   and `SYNC_ENABLED=true`. Check: `https://obsidian-vault-sync.shaneqi.com/health` says `ok`.
-5. In the ObsidianVaultSync plugin settings on each device, change the server URL to the
-   new hostname. The service token stays the same.
-6. When every device has moved, remove the `/sync` code path from `src/index.js` and the
-   `/sync/*` destination from the old Access app.
 
 ## Data notes from real use
 
@@ -219,7 +211,8 @@ Moving `/sync/*` to its own Worker without a gap for devices:
 | `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
 | `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
 | `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; check the Worker's logs for `search index:` lines |
-| `/sync/*` answers `Sync is turned off` | Set `SYNC_ENABLED=true` |
+| `/sync/*` answers `Sync is turned off` | Set `SYNC_ENABLED=true` on `obsidian-vault-sync` |
+| Plugin gets `404` on `/sync/*` | It still points at the MCP hostname; use the sync Worker's hostname |
 | `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
 | Edit not on the phone | It arrives on the phone's next sync; check Remotely Save's protection ratio |
 
