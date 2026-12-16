@@ -18,8 +18,6 @@
 // no file is read. The table is kept current by writes through the Workers at
 // once and by the sync Worker's hourly cron for everything else.
 
-import { safePath } from "./names.js";
-
 export const DEFAULT_RULES_NOTE = "Agents/Companion rules.md";
 
 const isNote = (path) => /\.md$/i.test(path);
@@ -65,13 +63,7 @@ export function companionInfo(path, text) {
   };
 }
 
-/**
- * "Scans/Report.pdf" -> "Scans/Report.pdf.md". A file whose name some devices
- * can't create ("W:EGFR.pdf", from a Mac) gets a companion with a safe name
- * ("W-EGFR.pdf.md"), the name write_note would save it under anyway; the file
- * itself is left as it is.
- */
-export const companionPath = (file) => `${safePath(file)}.md`;
+export const companionPath = (file) => `${file}.md`;
 
 const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
 

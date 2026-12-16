@@ -107,19 +107,6 @@ test("findWork: ambiguous rename stays orphan + new", () => {
   assert.deepEqual(w.map((i) => i.type), ["new", "new", "orphan"]);
 });
 
-test("findWork: a file with ':' gets a companion with a safe name, and the file is left alone", () => {
-  const pdf = "Lab/CBC (DIFF:PLT).pdf";
-  assert.deepEqual(findWork([{ path: pdf, etag: "e" }], []), [{ type: "new", file: pdf, etag: "e", note: "Lab/CBC (DIFF-PLT).pdf.md" }]);
-  // Once written there (source keeps the real name), nothing is left to do.
-  const note = "Lab/CBC (DIFF-PLT).pdf.md";
-  assert.deepEqual(findWork([{ path: pdf, etag: "e" }, { path: note, etag: "x" }], [{ path: note, source: pdf, source_etag: "e", orphan: false }]), []);
-  // A companion named before this rule, with the bad name, moves to the safe one.
-  const old = `${pdf}.md`;
-  assert.deepEqual(findWork([{ path: pdf, etag: "e" }, { path: old, etag: "x" }], [{ path: old, source: pdf, source_etag: "e", orphan: false }]), [
-    { type: "move", note: old, to: note, file: pdf, etag: "e", stale: false },
-  ]);
-});
-
 test("new files and move targets with names some devices refuse get a safe name", async () => {
   const r2 = new FakeR2();
   const e = { ...ACCESS_ENV, VAULT: r2, ALLOW_WRITES: "true" };

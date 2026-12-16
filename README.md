@@ -149,8 +149,7 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   `If-None-Match: *`, which the web editor and older plugins use (it adds " 2", " 3"… if the
   safe name is taken, and returns the `path` it used). An older plugin then sees its old
   name gone from the server and downloads the new one. Existing files with bad names can
-  still be edited in place, and their companion notes get the safe name
-  (`W:EGFR.pdf` -> `W-EGFR.pdf.md`). The plugin (0.1.5+)
+  still be edited in place. The plugin (0.1.5+)
   renames such files on the device before it uploads them.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
