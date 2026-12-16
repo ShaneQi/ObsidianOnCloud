@@ -78,8 +78,16 @@ const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
  * - new: a file with no companion.
  * - orphan: a companion whose file is gone and that isn't marked yet.
  */
-export function findWork(files, companions) {
+export function findWork(files, rows) {
   const etags = new Map(files.map((f) => [f.path, f.etag]));
+  // Obsidian writes short links ("[[Scan.pdf]]"): a source that isn't a vault path is looked up next to the note.
+  const companions = rows.map((c) => {
+    const src = c.source || c.path.slice(0, -3);
+    const dir = c.path.includes("/") ? c.path.slice(0, c.path.lastIndexOf("/") + 1) : "";
+    const near = dir + src;
+    const source = etags.has(src) ? src : etags.has(near) || !src.includes("/") ? near : src;
+    return { ...c, source };
+  });
   const byPath = new Map(companions.map((c) => [c.path, c]));
   const items = [];
   const claimed = new Set(); // files whose companion is being moved into place
@@ -87,7 +95,7 @@ export function findWork(files, companions) {
 
   for (const c of companions) {
     if (!etags.has(c.path)) continue; // row outlived its note; the next reconcile drops it
-    const src = c.source || c.path.slice(0, -3);
+    const src = c.source;
     const want = companionPath(src);
     if (etags.has(src) && !isNote(src)) {
       if (c.path === want) continue; // handled with its file below
@@ -105,7 +113,7 @@ export function findWork(files, companions) {
     if (isNote(path) || claimed.has(path)) continue;
     const note = companionPath(path);
     const c = byPath.get(note);
-    if (c && (c.source || path) === path) {
+    if (c && c.source === path) {
       if (c.orphan) items.push({ type: "stale", file: path, etag, note, reason: "the file is back; clear orphan" });
       else if (c.source_etag !== etag) items.push({ type: "stale", file: path, etag, note, note_etag: c.source_etag || null });
     } else if (c) {

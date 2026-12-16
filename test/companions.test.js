@@ -87,6 +87,18 @@ test("findWork: every case", () => {
   assert.equal(w[4].note_etag, "s1");
 });
 
+test("findWork: short links resolve next to the note", () => {
+  const files = [{ path: "H/T/scan.pdf", etag: "p1" }, { path: "H/T/scan.md", etag: "x" }, { path: "H/T/old.png.md", etag: "x" }];
+  const w = findWork(files, [
+    { path: "H/T/scan.md", source: "scan.pdf", source_etag: "", orphan: false },
+    { path: "H/T/old.png.md", source: "old.png", source_etag: "z", orphan: false },
+  ]);
+  assert.deepEqual(w.map((i) => [i.type, i.note, i.to, i.file]), [
+    ["move", "H/T/scan.md", "H/T/scan.pdf.md", "H/T/scan.pdf"],
+    ["orphan", "H/T/old.png.md", undefined, "H/T/old.png"],
+  ]);
+});
+
 test("findWork: ambiguous rename stays orphan + new", () => {
   const w = findWork(
     [{ path: "a.png", etag: "e" }, { path: "b.png", etag: "e" }, { path: "old.png.md", etag: "x" }],
