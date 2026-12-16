@@ -24,7 +24,8 @@ function setup() {
   }), env);
   const lines = () => {
     const o = env.VAULT.objects.get(INDEX_LOG_PATH);
-    return o ? new TextDecoder().decode(o.bytes).split("\n").filter((l) => l.startsWith("- ")) : [];
+    // The note is newest first; reversed here so tests read in the order things happened.
+    return o ? new TextDecoder().decode(o.bytes).split("\n").filter((l) => l.startsWith("- ")).reverse() : [];
   };
   const events = () => lines().map((l) => l.replace(/^- \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC · /, ""));
   return { env, mcp, sync, lines, events };
@@ -50,7 +51,8 @@ test("every index event is logged, with who caused it", async () => {
   ]);
   assert.match(events()[5], /^mcp · reindex_search batch: 2 files, 0 indexed, 0 removed, 0 pending \(\d+ ms\)$/);
   const note = new TextDecoder().decode(env.VAULT.objects.get(INDEX_LOG_PATH).bytes);
-  assert.ok(note.startsWith("# Index logs\n"));
+  assert.ok(note.startsWith("Every search index event"), "no heading: Obsidian shows the title");
+  assert.match(note.split("\n").find((l) => l.startsWith("- ")), /reindex_search batch/, "newest on top");
   assert.ok(env.VAULT.objects.get(INDEX_LOG_PATH).customMetadata.mtime, "devices see the change");
 });
 
@@ -99,9 +101,9 @@ test("past the cap the oldest lines are dropped and the header stays", () => {
   const lines = Array.from({ length: 3000 }, (_, i) => `- line ${i} ${"x".repeat(80)}`);
   const text = appendLines(null, lines);
   assert.ok(text.length <= MAX_CHARS);
-  assert.ok(text.startsWith("# Index logs\n"));
-  assert.ok(text.endsWith(`- line 2999 ${"x".repeat(80)}\n`));
-  assert.ok(!text.includes("- line 0 "));
+  assert.ok(text.startsWith("Every search index event"));
+  assert.ok(text.includes(`\n\n- line 2999 ${"x".repeat(80)}\n`), "newest right under the header");
+  assert.ok(!text.includes("- line 0 "), "oldest dropped from the bottom");
 });
 
 test("INDEX_LOG=false turns logging off; unset or true keeps it on", async () => {
@@ -117,4 +119,12 @@ test("INDEX_LOG=false turns logging off; unset or true keeps it on", async () =>
   assert.equal((await sync("PUT", "a.md", "a", { "If-None-Match": "*" })).status, 201);
   assert.equal(env.VAULT.objects.has(INDEX_LOG_PATH), false);
   assert.equal(env.SEARCH.sqlite.prepare("SELECT count(*) AS n FROM files").get().n, 1, "indexing itself is unaffected");
+});
+
+test("newest first, and an older note (heading, oldest-first lines) is taken over", () => {
+  const old = "# Index logs\n\nOld header text.\n\n- a\n- b\n";
+  const text = appendLines(old, ["- c", "- d"]);
+  assert.ok(text.startsWith("Every search index event"));
+  assert.ok(!text.includes("# Index logs") && !text.includes("Old header"));
+  assert.deepEqual(text.split("\n").filter((l) => l.startsWith("- ")), ["- d", "- c", "- a", "- b"]);
 });

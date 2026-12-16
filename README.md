@@ -48,13 +48,14 @@ accepts a valid token on `/upload/`.
 
 ### Index logs
 
-Every search index event goes to the vault note `Agents/Index logs.md`, one line each, oldest
+Every search index event goes to the vault note `Agents/Index logs.md` (no heading: Obsidian
+shows the title), one line each, newest
 first, labelled with who caused it (`mcp`, `sync`, `web`, `upload link`, `cron`):
 
 ```
-- 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
-- 2026-12-16 07:05:13 UTC · sync · FAILED to index Notes/a.md: D1 unavailable
 - 2026-12-16 08:00:03 UTC · cron · run: 45 files, 2 indexed, 0 removed, 0 pending (812 ms)
+- 2026-12-16 07:05:13 UTC · sync · FAILED to index Notes/a.md: D1 unavailable
+- 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
 ```
 
 That covers index writes and deletes from every Worker, each file the cron or a rebuild batch
@@ -66,7 +67,7 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
   skips its path everywhere, so logging never logs itself, even when a device edits the note.
   `search_notes` doesn't search it.
 - Appends are conditional on the etag and retried, so Workers logging at once all land.
-- Past about 200 KB the oldest lines are dropped (down to 150 KB), since every device syncs it.
+- Past about 200 KB the oldest lines (at the bottom) are dropped (down to 150 KB), since every device syncs it.
 - Logging never fails a write; if it can't write, it only prints to the console.
 - Cost: each event is one R2 read and one write (an hourly cron run with nothing to do logs
   one line).
