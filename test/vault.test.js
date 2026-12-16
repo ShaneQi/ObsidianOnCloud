@@ -16,7 +16,7 @@ function setup() {
       e,
     );
     const r = (await res.json()).result;
-    return { error: r.isError ? r.content[0].text : null, out: r.structuredContent };
+    return { error: r.isError ? r.content[0].text : null, out: r.structuredContent, text: r.content[0].text };
   };
   return { r2: e.VAULT, call };
 }
@@ -204,6 +204,43 @@ test("write_file stores bytes from base64 and read_file returns them as an image
   assert.equal(doc.content[2].resource.mimeType, "application/pdf");
   assert.equal(doc.content[2].resource.blob, Buffer.from(pdf).toString("base64"));
   assert.equal(doc.content[2].resource.uri, "obsidian-vault:///docs/b.pdf");
+});
+
+test("read_file names a file's companion note and its text value", async () => {
+  const { call } = setup();
+  const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46]).toString("base64");
+  const w = await call("write_file", { path: "Scans/a.pdf", base64Content: pdf });
+  // No companion yet.
+  let r = await call("read_file", { path: "Scans/a.pdf" });
+  assert.equal(r.out.companion, undefined);
+  assert.doesNotMatch(r.text, /Companion/);
+  // A regular note at the name isn't a companion.
+  await call("write_note", { path: "Scans/a.pdf.md", content: "just a note\n" });
+  assert.equal((await call("read_file", { path: "Scans/a.pdf" })).out.companion, undefined);
+  const { out: n } = await call("read_note", { path: "Scans/a.pdf.md" });
+  const fm = (text, etag) => `---\ncompanion: true\nsource: "[[Scans/a.pdf]]"\nsource_etag: ${etag}\norphan: false\ntext: ${text}\n---\nBody\n`;
+  const v = (await call("write_note", { path: "Scans/a.pdf.md", content: fm("extracted", w.out.version), version: n.version })).out.version;
+  r = await call("read_file", { path: "Scans/a.pdf" });
+  assert.deepEqual(r.out.companion, { path: "Scans/a.pdf.md", text: "extracted", current: true });
+  assert.match(r.text, /Companion note 'Scans\/a\.pdf\.md': it holds this file's content; read it with read_note/);
+  // text: none, written for an older version of the file.
+  await call("write_note", { path: "Scans/a.pdf.md", content: fm("none", "old"), version: v });
+  r = await call("read_file", { path: "Scans/a.pdf" });
+  assert.deepEqual(r.out.companion, { path: "Scans/a.pdf.md", text: "none", current: false });
+  assert.match(r.text, /no text from this file \(text: none\).*may be out of date/);
+  // A companion describing another file doesn't count.
+  await call("write_file", { path: "Scans/b.pdf", base64Content: pdf });
+  await call("write_note", { path: "Scans/b.pdf.md", content: fm("extracted", "x") });
+  assert.equal((await call("read_file", { path: "Scans/b.pdf" })).out.companion, undefined);
+});
+
+test("read_file gives no companion hint for text files search holds", async () => {
+  const { call } = setup();
+  await call("write_note", { path: "a.txt", content: "plain\n" });
+  await call("write_note", { path: "a.txt.md", content: '---\ncompanion: true\nsource: "[[a.txt]]"\ntext: extracted\n---\n' });
+  const r = await call("read_file", { path: "a.txt" });
+  assert.equal(r.out.companion, undefined);
+  assert.doesNotMatch(r.text, /Companion/);
 });
 
 test("write_file refuses bad base64", async () => {

@@ -99,6 +99,16 @@ test("findWork: short links resolve next to the note", () => {
   ]);
 });
 
+test("findWork: files whose text search holds (.md, .txt, .canvas) get no companion", () => {
+  const files = [
+    { path: "a.txt", etag: "t" }, { path: "b.canvas", etag: "c" }, { path: "C.TXT", etag: "u" }, { path: "n.md", etag: "m" },
+    { path: "d.csv", etag: "v" }, { path: "a.txt.md", etag: "x" },
+  ];
+  // An older companion of a .txt is neither stale, moved nor orphaned.
+  const w = findWork(files, [{ path: "a.txt.md", source: "a.txt", source_etag: "old", orphan: false }]);
+  assert.deepEqual(w.map((i) => [i.type, i.file]), [["new", "d.csv"]]);
+});
+
 test("findWork: ambiguous rename stays orphan + new", () => {
   const w = findWork(
     [{ path: "a.png", etag: "e" }, { path: "b.png", etag: "e" }, { path: "old.png.md", etag: "x" }],

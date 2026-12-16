@@ -12,6 +12,7 @@
 // A row is only replaced by an equal or newer R2 upload time, so a slow cron
 // run never overwrites what a later server write indexed.
 import { isHidden } from "./vault.js";
+import { isTextFile } from "./content-types.js";
 import { companionInfo, findWork } from "./companions.js";
 import { INDEX_LOG_PATH, IndexLog } from "./index-log.js";
 
@@ -24,12 +25,11 @@ const SCHEMA = [
 ];
 const COMPANIONS_VERSION = "1"; // meta key companions_version: the table was filled from notes indexed before it existed
 
-const TEXT_EXTENSIONS = /\.(md|txt|canvas)$/i;
 export const MAX_INDEXED_CHARS = 300_000; // longer notes are indexed up to here
 const MAX_INDEXED_BYTES = 4_000_000; // bigger text files are indexed by name only
 const CHUNK = 25; // files read from R2 in parallel, then written in one D1 batch
 
-export const isTextFile = (path) => TEXT_EXTENSIONS.test(path);
+export { isTextFile };
 
 /** `file`: { path, etag (or version), size, modified (ISO) }. */
 const row = (f) => [f.path, f.etag ?? f.version, f.size, f.modified];

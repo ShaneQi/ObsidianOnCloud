@@ -14,8 +14,11 @@ export const INSTRUCTIONS =
   "own copy: tell the user what you changed. Every change keeps the previous text; use list_note_versions and " +
   "restore_note_version to undo. move_note updates links to the moved file in other notes. Confirm deletions with the user. " +
   "search_notes finds notes containing every word of the query anywhere in the vault; device edits synced by the " +
-  "Vault Merge Sync plugin reach it at once. Files that aren't notes get companion notes ('X.pdf' -> 'X.pdf.md', " +
-  "front matter `companion: true`); list_companion_work lists what to create or fix and returns the rules to follow. " +
+  "Vault Merge Sync plugin reach it at once; it holds the text of .md, .txt and .canvas files and only the names of others. " +
+  "Every other file gets a companion note ('X.pdf' -> 'X.pdf.md', front matter `companion: true`) that holds its content: " +
+  "for a file 'X' (PDF, image, anything not .md, .txt or .canvas), read " +
+  "its companion 'X.md' instead of the file, unless the companion's `text:` is `none` or `described` or you need the original. " +
+  "read_file names the companion when there is one. list_companion_work lists what to create or fix and returns the rules to follow. " +
   "Give the user the url fields as links: they open the note in the Obsidian app.";
 
 const json = (body, status = 200) =>

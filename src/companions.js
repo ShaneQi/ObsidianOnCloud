@@ -1,5 +1,6 @@
-// Companion notes: every vault file that isn't a Markdown note (PDF, image,
-// audio, anything) gets a note next to it named after the file's full name
+// Companion notes: every vault file whose text the search index doesn't hold
+// (PDF, image, audio, anything but .md/.txt/.canvas, see content-types.js
+// isTextFile) gets a note next to it named after the file's full name
 // plus ".md" ("Scans/Report.pdf" -> "Scans/Report.pdf.md"). The note holds the
 // file's text or a description of it, so search and agents can use it.
 //
@@ -20,7 +21,11 @@
 
 export const DEFAULT_RULES_NOTE = "Agents/Companion rules.md";
 
+import { isTextFile } from "./content-types.js";
+
 const isNote = (path) => /\.md$/i.test(path);
+/** Whether a file gets a companion note: only files the search index holds by name alone. */
+export const needsCompanion = (path) => !isTextFile(path);
 
 /** Top-level `key: value` pairs of a note's YAML front matter, or null. Lists and nesting are skipped. */
 export function parseFrontMatter(text) {
@@ -65,6 +70,24 @@ export function companionInfo(path, text) {
 
 export const companionPath = (file) => `${file}.md`;
 
+/**
+ * The companion note of a file, for read_file's hint: its path, its `text:`
+ * value and whether it was written for the file's current version. Null when
+ * the file needs none (search holds its text), or has no companion (no note at the name, a regular note
+ * there, or one that describes another file).
+ */
+export async function findCompanion(bucket, file) {
+  if (!needsCompanion(file.path)) return null;
+  const path = companionPath(file.path);
+  const o = await bucket.get(path);
+  if (!o) return null;
+  const text = await o.text();
+  const c = companionInfo(path, text);
+  if (!c || c.source !== file.path) return null;
+  const fm = parseFrontMatter(text);
+  return { path, text: (fm.text ?? "").trim() || null, current: c.source_etag === file.version };
+}
+
 const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
 
 /**
@@ -98,7 +121,8 @@ export function findWork(files, rows) {
     if (!etags.has(c.path)) continue; // row outlived its note; the next reconcile drops it
     const src = c.source;
     const want = companionPath(src);
-    if (etags.has(src) && !isNote(src)) {
+    if (etags.has(src) && !needsCompanion(src)) continue; // an older companion of a text file: not wanted, left alone
+    if (etags.has(src)) {
       if (c.path === want) continue; // handled with its file below
       const holder = byPath.get(want);
       if (holder && holder.source === src) continue; // the right note exists too; this one is a duplicate, left alone
@@ -111,7 +135,7 @@ export function findWork(files, rows) {
 
   const fresh = [];
   for (const [path, etag] of etags) {
-    if (isNote(path) || claimed.has(path)) continue;
+    if (!needsCompanion(path) || claimed.has(path)) continue;
     const note = companionPath(path);
     const c = byPath.get(note);
     if (c && c.source === path) {
