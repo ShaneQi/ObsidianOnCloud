@@ -18,6 +18,8 @@
 // no file is read. The table is kept current by writes through the Workers at
 // once and by the sync Worker's hourly cron for everything else.
 
+import { isBadPath, safePath } from "./names.js";
+
 export const DEFAULT_RULES_NOTE = "Agents/Companion rules.md";
 
 const isNote = (path) => /\.md$/i.test(path);
@@ -65,12 +67,15 @@ export function companionInfo(path, text) {
 
 export const companionPath = (file) => `${file}.md`;
 
-const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
+const ORDER = ["rename_file", "move", "name_taken", "stale", "new", "orphan"];
 
 /**
  * The companion work, from the index tables. `files`: [{ path, etag }] (every
  * visible file); `companions`: [{ path, source, source_etag, orphan }].
  * Item types, in the order an agent should do them:
+ * - rename_file: a file or note whose name some devices can't create (":"
+ *   from a Mac, for example). Move it to `to` first; its companion, if any,
+ *   then shows up as a move on the next call.
  * - move: a companion is at the wrong path (its file was renamed or moved, or
  *   it was named before the "<file>.md" rule). Move the note to `to`.
  * - name_taken: a regular (non-companion) note holds the companion's name.
@@ -79,7 +84,34 @@ const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
  * - new: a file with no companion.
  * - orphan: a companion whose file is gone and that isn't marked yet.
  */
-export function findWork(files, rows) {
+export function findWork(allFiles, allRows) {
+  const items = [];
+  const taken = new Set(allFiles.map((f) => f.path));
+  const companionNotes = new Set(allRows.map((c) => c.path));
+  // A companion with a bad name isn't renamed itself: once its file has a good
+  // name, the note shows up as a move to "<good name>.md" like any renamed file.
+  const badFile = (path) => isBadPath(path) && !companionNotes.has(path);
+  for (const f of allFiles) {
+    if (!badFile(f.path)) continue;
+    let to = safePath(f.path);
+    if (taken.has(to)) {
+      const dot = to.lastIndexOf(".");
+      const [stem, ext] = dot > to.lastIndexOf("/") + 1 ? [to.slice(0, dot), to.slice(dot)] : [to, ""];
+      let n = 2;
+      while (taken.has(`${stem} ${n}${ext}`)) n++;
+      to = `${stem} ${n}${ext}`;
+    }
+    taken.add(to);
+    items.push({ type: "rename_file", file: f.path, to, etag: f.etag });
+  }
+  // Files with bad names, and companions of such files, wait until the names are fixed.
+  const files = allFiles.filter((f) => !badFile(f.path));
+  const badFiles = new Set(items.map((i) => i.file));
+  const rows = allRows.filter((c) => {
+    const src = c.source || c.path.slice(0, -3);
+    const dir = c.path.includes("/") ? c.path.slice(0, c.path.lastIndexOf("/") + 1) : "";
+    return !badFiles.has(src) && !badFiles.has(dir + src);
+  });
   const etags = new Map(files.map((f) => [f.path, f.etag]));
   // Obsidian writes short links ("[[Scan.pdf]]"): a source that isn't a vault path is looked up next to the note.
   const companions = rows.map((c) => {
@@ -90,7 +122,6 @@ export function findWork(files, rows) {
     return { ...c, source };
   });
   const byPath = new Map(companions.map((c) => [c.path, c]));
-  const items = [];
   const claimed = new Set(); // files whose companion is being moved into place
   const orphans = [];
 

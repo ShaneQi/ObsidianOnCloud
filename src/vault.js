@@ -12,6 +12,7 @@ import { UserError } from "./errors.js";
 import { contentType } from "./content-types.js";
 import { isTextFile } from "./search-index.js";
 import { INDEX_LOG_PATH } from "./index-log.js";
+import { isBadPath, safePath } from "./names.js";
 
 export { contentType };
 
@@ -35,6 +36,15 @@ function visiblePath(input) {
   const path = normalizePath(input);
   if (isHidden(path)) {
     throw new UserError(`HIDDEN_PATH: '${path}' is not synced to devices (files and folders starting with '.' are skipped by Remotely Save)`);
+  }
+  return path;
+}
+
+/** A path for a new file: visible, and creatable on every device. */
+export function newFilePath(input) {
+  const path = visiblePath(input);
+  if (isBadPath(path)) {
+    throw new UserError(`BAD_NAME: '${path}' can't be created on every device (names must not contain : * ? " < > | or end in a dot or space). Use '${safePath(path)}' instead.`);
   }
   return path;
 }
@@ -124,6 +134,7 @@ export class Vault {
   async write(input, content, version, dryRun = false) {
     const path = visiblePath(input);
     const current = await this.bucket.get(path);
+    if (!current) newFilePath(path);
     if (current) {
       if (!version) throw new UserError(`EXISTS: '${path}' already exists. Read it first and pass its version to replace it.`);
       if (version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
@@ -194,7 +205,7 @@ export class Vault {
 
   async move(fromInput, toInput, dryRun = false) {
     const from = visiblePath(fromInput);
-    const to = visiblePath(toInput);
+    const to = newFilePath(toInput);
     if (from === to) throw new UserError("INVALID_ARGUMENTS: from and to are the same");
     const src = await this.bucket.get(from);
     if (!src) throw new UserError(`NOT_FOUND: '${from}' does not exist`);

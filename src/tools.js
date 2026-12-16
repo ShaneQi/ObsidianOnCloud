@@ -4,7 +4,7 @@ import { UserError } from "./errors.js";
 import { DEFAULT_RULES_NOTE } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
-import { Vault, folderPrefix, normalizePath } from "./vault.js";
+import { Vault, folderPrefix, newFilePath, normalizePath } from "./vault.js";
 
 // ---------- argument schemas and checks ----------
 
@@ -152,7 +152,7 @@ export const TOOLS = [
   tool("list_companion_work", "List companion note work",
     "Companion notes: every file that isn't a Markdown note (PDF, image, audio, anything) gets a note named after the file " +
     "plus '.md' ('Scans/Report.pdf' -> 'Scans/Report.pdf.md') holding its text or a description. This lists the companions to " +
-    "create, update, move, or mark orphan, and returns the vault's rules note (`rules`) with them: follow those rules to do " +
+    "create, update, move, or mark orphan (and, first, files to rename because some devices can't create their names), and returns the vault's rules note (`rules`) with them: follow those rules to do " +
     "each item, using read_file, read_note, write_note, replace_in_note and move_note. Items are in the order to do them. " +
     "Files come from a live listing of the vault and companion notes from the search index, so uploads show at once and your own " +
     "changes through this server drop out at once: call again for the next page " +
@@ -243,6 +243,7 @@ export const TOOLS = [
       const p = normalizePath(args.path);
       if (current && !args.version) throw new UserError(`EXISTS: '${current.path}' already exists. Pass its version to replace it.`);
       if (!current && args.version) throw new UserError(`NOT_FOUND: '${p}' does not exist`);
+      if (!current) newFilePath(p);
       if (current && args.version !== current.version) throw new UserError(`CHANGED: '${current.path}' changed since version ${args.version}. Read it again.`);
       const minutes = args.expires_minutes ?? 15;
       const expiresAt = new Date(Date.now() + minutes * 60_000);

@@ -107,6 +107,47 @@ test("findWork: ambiguous rename stays orphan + new", () => {
   assert.deepEqual(w.map((i) => i.type), ["new", "new", "orphan"]);
 });
 
+test("findWork: a file with ':' is renamed first, then its companion moves", () => {
+  const pdf = "Lab/CBC (DIFF:PLT).pdf";
+  const note = `${pdf}.md`;
+  const row = { path: note, source: pdf, source_etag: "e", orphan: false };
+  const before = findWork(
+    [{ path: pdf, etag: "e" }, { path: note, etag: "x" }, { path: "Lab/a?.md", etag: "y" }, { path: "Lab/a-.md", etag: "z" }],
+    [row],
+  );
+  assert.deepEqual(before, [
+    { type: "rename_file", file: pdf, to: "Lab/CBC (DIFF-PLT).pdf", etag: "e" },
+    { type: "rename_file", file: "Lab/a?.md", to: "Lab/a- 2.md", etag: "y" },
+  ]);
+  // After the agent moves the PDF, the companion (bad name too) moves to the new name.
+  const after = findWork([{ path: "Lab/CBC (DIFF-PLT).pdf", etag: "e" }, { path: note, etag: "x" }], [row]);
+  assert.deepEqual(after, [
+    { type: "move", note, to: "Lab/CBC (DIFF-PLT).pdf.md", file: "Lab/CBC (DIFF-PLT).pdf", etag: "e", from_file: pdf, stale: false },
+  ]);
+});
+
+test("new files can't get names some devices refuse", async () => {
+  const r2 = new FakeR2();
+  const e = { ...ACCESS_ENV, VAULT: r2, ALLOW_WRITES: "true" };
+  const call = async (name, args) => {
+    const res = await worker.fetch(
+      new Request("https://vault.example/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      }),
+      e,
+    );
+    const r = (await res.json()).result;
+    return r.isError ? r.content[0].text : null;
+  };
+  assert.match(await call("write_note", { path: "Lab/W:EGFR.pdf.md", content: "x" }), /^BAD_NAME: .*Use 'Lab\/W-EGFR.pdf.md'/);
+  assert.match(await call("create_upload_link", { path: "Lab/what?.pdf" }), /^BAD_NAME/);
+  await r2.device("Lab/W:EGFR.pdf", "pdf");
+  assert.match(await call("move_note", { from: "Lab/W:EGFR.pdf", to: "Lab/W*EGFR.pdf" }), /^BAD_NAME/);
+  assert.equal(await call("move_note", { from: "Lab/W:EGFR.pdf", to: "Lab/W-EGFR.pdf" }), null);
+});
+
 test("list_companion_work end to end: index, agent writes, rename, orphan", async () => {
   const { r2, call, work, etag, sync } = setup();
   await r2.device("Agents/Companion rules.md", "# Rules\nDo it well.");

@@ -90,7 +90,9 @@ use it. The server finds the work and an agent does it:
   so a file uploaded a second ago shows up whether or not the index has caught it. Only the
   note side (companion front matter) comes from D1.
 - `list_companion_work` compares every file's etag with its companion and returns, in the
-  order to do them: **move** (a companion at the wrong path: its file was renamed or moved,
+  order to do them: **rename_file** (a file whose name some devices can't create, such as
+  `W:EGFR.pdf` from a Mac: move it to `to`; its companion then shows up as a move),
+  **move** (a companion at the wrong path: its file was renamed or moved,
   found by the same etag, or it was named before this rule), **name_taken** (a regular note
   already holds the name), **stale** (the file changed, or came back after being marked
   orphan), **new** (no companion) and **orphan** (the file is gone and the note isn't marked
@@ -122,6 +124,12 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
 - **No blind overwrites.** `write_note` and `delete_note` take the `version` (R2 etag)
   from `read_note` and refuse if the note changed since; `append_note` and
   `replace_in_note` re-read and write conditionally.
+- **Names every device can create.** Obsidian refuses `\ / :` in file names everywhere
+  and Windows also `* ? " < > |` and a trailing dot or space, but macOS and iOS allow them
+  on disk, so such a file syncs up from one device and fails on the others. New files
+  (`write_note`, `write_file`, `create_upload_link`) and `move_note` targets with those
+  characters are refused with `BAD_NAME` and a suggested name (`-` instead of each one);
+  existing files can still be edited or moved to a good name.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
   stay on the server; `list_note_versions` and the web editor's History show them.
