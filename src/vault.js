@@ -11,6 +11,7 @@
 import { UserError } from "./errors.js";
 import { contentType } from "./content-types.js";
 import { isTextFile } from "./search-index.js";
+import { INDEX_LOG_PATH } from "./index-log.js";
 
 export { contentType };
 
@@ -293,7 +294,7 @@ export class Vault {
   /** Search without the index: reads at most `maxScan` notes, newest first. */
   async scan(query, folder, limit = 20, maxScan = 200) {
     const q = query.trim().toLowerCase();
-    const { files } = await this.list(folder, true);
+    const files = (await this.list(folder, true)).files.filter((f) => f.path !== INDEX_LOG_PATH); // the index log isn't searched
     const results = [];
     for (const f of files) if (f.path.toLowerCase().includes(q)) results.push({ path: f.path, match: "name" });
     const notes = files

@@ -13,6 +13,7 @@
 // run never overwrites what a later server write indexed.
 import { isHidden } from "./vault.js";
 import { companionInfo, findWork } from "./companions.js";
+import { INDEX_LOG_PATH, IndexLog } from "./index-log.js";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, etag TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL)",
@@ -33,9 +34,30 @@ export const isTextFile = (path) => TEXT_EXTENSIONS.test(path);
 /** `file`: { path, etag (or version), size, modified (ISO) }. */
 const row = (f) => [f.path, f.etag ?? f.version, f.size, f.modified];
 
+/**
+ * The index for a Worker's env, or null without a SEARCH binding. Events are
+ * logged to the vault note INDEX_LOG_PATH (index-log.js), labelled `source`,
+ * unless the variable INDEX_LOG is "false" (unset or anything else: on).
+ */
+export const indexLogOn = (env) => !/^(false|off|no|0)$/i.test(String(env.INDEX_LOG ?? "").trim());
+
+export function searchIndexFromEnv(env, source) {
+  if (!env.SEARCH || typeof env.SEARCH.prepare !== "function") return null;
+  const log = indexLogOn(env) && env.VAULT && typeof env.VAULT.put === "function" ? new IndexLog(env.VAULT, source) : null;
+  return new SearchIndex(env.SEARCH, log);
+}
+
+const isLogNote = (path) => path === INDEX_LOG_PATH;
+
 export class SearchIndex {
-  constructor(db) {
+  /** `log`: an optional IndexLog that gets one line per index event. */
+  constructor(db, log = null) {
     this.db = db;
+    this.log = log;
+  }
+
+  async note(...messages) {
+    if (this.log) await this.log.write(...messages);
   }
 
   async ensureSchema() {
@@ -131,20 +153,35 @@ export class SearchIndex {
   async writeBatch(stmts) {
     try {
       await this.db.batch(stmts());
+      return "";
     } catch (e) {
       if (!/no such table/i.test(e?.message ?? "")) throw e;
       await this.ensureSchema();
       await this.db.batch(stmts());
+      return " (tables were missing: created them and retried)";
     }
   }
 
   /** Index one file after this server wrote it. `text` is its content (string) or null. */
   async upsert(file, text) {
-    await this.writeBatch(() => this.upsertStatements(file, text));
+    if (isLogNote(file.path)) return; // the log is never indexed, so writing it never logs
+    await this.logged(`index ${file.path}`, `indexed ${file.path}`, () => this.writeBatch(() => this.upsertStatements(file, text)));
   }
 
   async remove(path) {
-    await this.writeBatch(() => this.removeStatements(path));
+    if (isLogNote(path)) return;
+    await this.logged(`remove ${path} from the index`, `removed ${path}`, () => this.writeBatch(() => this.removeStatements(path)));
+  }
+
+  async logged(what, done, fn) {
+    let extra;
+    try {
+      extra = await fn();
+    } catch (e) {
+      await this.note(`FAILED to ${what}: ${e?.message ?? e}`);
+      throw e;
+    }
+    await this.note(done + extra);
   }
 
   /**
@@ -152,13 +189,26 @@ export class SearchIndex {
    * changed files from R2 per run (the rest wait for the next run), so a run
    * stays inside the free plan's per-invocation limits.
    */
-  async reconcile(bucket, { maxFiles = 200, now = () => new Date() } = {}) {
+  async reconcile(bucket, { maxFiles = 200, now = () => new Date(), label = "run" } = {}) {
+    const started = Date.now();
+    try {
+      const { stats, lines } = await this.reconcileRun(bucket, maxFiles, now);
+      await this.note(...lines,
+        `${label}: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ${stats.pending} pending (${Date.now() - started} ms)`);
+      return stats;
+    } catch (e) {
+      await this.note(`${label} FAILED: ${e?.message ?? e}`);
+      throw e;
+    }
+  }
+
+  async reconcileRun(bucket, maxFiles, now) {
     await this.ensureSchema();
     await this.backfillCompanions();
     // Snapshot the index before listing, so a file written meanwhile is never taken for deleted.
     const { results } = await this.db.prepare("SELECT path, etag FROM files").all();
     const known = new Map(results.map((r) => [r.path, r.etag]));
-    const listed = await listVisible(bucket);
+    const listed = (await listVisible(bucket)).filter((o) => !isLogNote(o.key));
 
     const changed = listed.filter((o) => known.get(o.key) !== o.etag);
     const present = new Set(listed.map((o) => o.key));
@@ -168,13 +218,15 @@ export class SearchIndex {
       await this.db.batch(gone.slice(i, i + 50).flatMap(([path, etag]) => this.removeStatements(path, etag)));
     }
 
+    const lines = gone.map(([path]) => `removed ${path}`);
     const todo = changed.slice(0, maxFiles);
     let indexed = 0;
     for (let i = 0; i < todo.length; i += CHUNK) {
-      const batch = await Promise.all(todo.slice(i, i + CHUNK).map((o) => readForIndex(bucket, o)));
-      const stmts = batch.filter(Boolean).flatMap(({ file, text }) => this.upsertStatements(file, text));
+      const batch = (await Promise.all(todo.slice(i, i + CHUNK).map((o) => readForIndex(bucket, o)))).filter(Boolean);
+      const stmts = batch.flatMap(({ file, text }) => this.upsertStatements(file, text));
       if (stmts.length) await this.db.batch(stmts);
-      indexed += batch.filter(Boolean).length;
+      indexed += batch.length;
+      lines.push(...batch.map(({ file }) => `indexed ${file.path}`));
     }
 
     const pending = changed.length - todo.length;
@@ -193,7 +245,7 @@ export class SearchIndex {
         this.db.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
           .bind(k, String(v))),
     );
-    return stats;
+    return { stats, lines };
   }
 
   /** Numbers from the last reconcile, or null if it never ran. `built`: a run has covered every file. */

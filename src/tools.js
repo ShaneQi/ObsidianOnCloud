@@ -139,7 +139,7 @@ export const TOOLS = [
     { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     async ({ vault }) => {
       if (!vault.index) throw new UserError("NO_INDEX: the server has no search index (SEARCH binding missing)");
-      const s = await vault.index.reconcile(vault.bucket);
+      const s = await vault.index.reconcile(vault.bucket, { label: "reindex_search batch" });
       const data = { files: s.files, indexed: s.indexed, removed: s.removed, pending: s.pending, done: s.pending === 0 };
       return {
         summary: data.done

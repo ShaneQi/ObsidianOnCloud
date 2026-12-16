@@ -7,11 +7,11 @@
 // the hourly cron (wrangler.sync.toml) runs the same batch.
 // /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
-import { SearchIndex } from "./search-index.js";
+import { searchIndexFromEnv } from "./search-index.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
 
-const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
+const searchIndex = (env, source = "sync") => searchIndexFromEnv(env, source);
 
 /**
  * One cron run: index what changed in the bucket since the last run. Indexing
@@ -20,7 +20,7 @@ const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "funct
  * computed when the tool is called, to keep this run's CPU time small.
  */
 export async function reconcile(env) {
-  const index = searchIndex(env);
+  const index = searchIndex(env, "cron");
   if (!index) {
     console.warn("search index: no SEARCH D1 binding; nothing to do");
     return null;

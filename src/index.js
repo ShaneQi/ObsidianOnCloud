@@ -7,7 +7,7 @@
 // cron that keeps the index in step lives on the sync Worker.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
-import { SearchIndex } from "./search-index.js";
+import { searchIndexFromEnv } from "./search-index.js";
 import { MIN_SECRET_LENGTH, validSecret } from "./upload-links.js";
 import { UPLOAD_PREFIX, handleUploadLink } from "./upload-route.js";
 
@@ -39,7 +39,7 @@ function serverError(e) {
 }
 
 /** The search index, if the SEARCH D1 binding exists (search falls back to a scan without it). */
-const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
+const searchIndex = (env) => searchIndexFromEnv(env, "mcp");
 
 export default {
   async fetch(request, env) {
