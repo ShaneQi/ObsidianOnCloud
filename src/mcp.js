@@ -5,7 +5,7 @@ const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 export const VERSION = "0.2.0";
 
 export const INSTRUCTIONS =
-  "Read and edit the user's Obsidian vault: Markdown notes synced to their devices by the Remotely Save plugin. " +
+  "Read and edit the user's Obsidian vault: Markdown notes kept in the cloud and synced to their devices by the Vault Merge Sync plugin. " +
   "Paths are vault-relative with extensions ('Daily/2026-12-14.md'). Notes use Obsidian Markdown: keep YAML " +
   "front matter, [[wikilinks]] and #tags intact. Read a note before changing it. Prefer append_note and " +
   "replace_in_note over write_note, which replaces the whole note and needs the version from read_note. " +
