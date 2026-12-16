@@ -95,13 +95,18 @@ async function getFile(path) {
   return { etag, text: await res.text() };
 }
 
-/** Conditional write of text or a Blob: etag null means "create, must not exist". Returns the new etag. */
-async function putFile(path, text, etag) {
+/**
+ * Conditional write of text or a Blob: etag null means "create, must not exist".
+ * Returns the new etag. A new name some devices can't create (":" and the like)
+ * is saved by the server under a safe name: `onRenamed` gets that path.
+ */
+async function putFile(path, text, etag, onRenamed = null) {
   const headers = { "Content-Type": "application/octet-stream", "X-Mtime": String(Date.now() / 1000) };
   if (etag) headers["If-Match"] = `"${etag}"`;
   else headers["If-None-Match"] = "*";
   const out = await api("PUT", "/api/file", { params: { path }, body: text, headers });
-  upsertFile({ path, etag: out.etag, size: out.size, mtime: out.mtime });
+  upsertFile({ path: out.path ?? path, etag: out.etag, size: out.size, mtime: out.mtime });
+  if (out.renamed_from && out.path) onRenamed?.(out.path);
   return out.etag;
 }
 
@@ -691,7 +696,10 @@ async function newNote(suggested) {
   }
   try {
     await flush();
-    await putFile(path, "", null);
+    await putFile(path, "", null, (to) => {
+      toast(`Saved as “${to}”: names can't contain \\ : * ? " < > | on every device.`, 6000);
+      path = to;
+    });
     location.hash = linkHref(path);
     setMode(narrow.matches ? "edit" : state.mode === "preview" ? "split" : state.mode);
   } catch (e) {
@@ -713,16 +721,18 @@ async function renameOpen() {
     clearDraft(o.path);
     state.open = null;
     await loadManifest();
-    location.hash = linkHref(to);
-    const n = r?.links_updated?.filter((u) => u.path !== to).length ?? 0;
+    const at = r?.path ?? to;
+    location.hash = linkHref(at);
+    const n = r?.links_updated?.filter((u) => u.path !== at).length ?? 0;
     const failed = r?.links_failed?.length ?? 0;
     const unchecked = r?.links_not_checked?.length ?? 0;
     toast(
-      `Moved${n ? `, and updated links in ${n} file${n === 1 ? "" : "s"}` : ""}.` +
+      (r?.renamed_from ? `Moved to “${at}” (names can't contain \\ : * ? " < > | on every device)` : "Moved") +
+        `${n ? `, and updated links in ${n} file${n === 1 ? "" : "s"}` : ""}.` +
         (failed ? ` Couldn't update ${failed} file(s): ${r.links_failed.map((f) => f.path).join(", ")}.` : "") +
         (unchecked ? ` ${unchecked} more file(s) weren't checked; rename again to finish.` : "") +
         (r?.links_note ? ` ${r.links_note}.` : ""),
-      n || failed || unchecked ? 6000 : 3500,
+      n || failed || unchecked || r?.renamed_from ? 6000 : 3500,
     );
   } catch (e) {
     showError(e, "Couldn't move");
@@ -902,8 +912,9 @@ async function uploadFile(file, folder, name = file.name) {
     const path = joinPath(folder, `${stem}${n ? ` ${n}` : ""}${ext}`);
     if (state.byPath.has(path)) continue;
     try {
-      await putFile(path, file, null);
-      return path;
+      let saved = path;
+      await putFile(path, file, null, (to) => (saved = to));
+      return saved;
     } catch (e) {
       if (e.status !== 412) throw e; // 412: the name was taken meanwhile; try the next one
     }

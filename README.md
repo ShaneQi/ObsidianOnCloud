@@ -140,6 +140,19 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
 - **No blind overwrites.** `write_note` and `delete_note` take the `version` (R2 etag)
   from `read_note` and refuse if the note changed since; `append_note` and
   `replace_in_note` re-read and write conditionally.
+- **Names every device can create.** Obsidian refuses `\ / :` in file names everywhere
+  and Windows also `* ? " < > |` and a trailing dot or space, but macOS and iOS allow them
+  on disk, so such a file syncs up from one device and fails on the others. A new file
+  with such a name is saved under a safe one instead (`-` for each bad character, so
+  `W:EGFR.pdf` becomes `W-EGFR.pdf`): by `write_note`, `write_file`, `create_upload_link`
+  and `move_note` targets (the result has `renamed_from`), and by `PUT /sync/file` with
+  `If-None-Match: *`, which the web editor and older plugins use (it adds " 2", " 3"… if the
+  safe name is taken, and returns the `path` it used). An older plugin then sees its old
+  name gone from the server and downloads the new one. Existing files with bad names can
+  still be edited in place, and the sync Worker's hourly cron renames them (up to 50 a
+  run, files before notes, through `move_note`'s code, so links follow and the old version
+  stays in `.history/`), logging each rename to `Agents/Index logs.md`. The plugin (0.1.5+)
+  renames such files on the device before it uploads them.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
   stay on the server; `list_note_versions` and the web editor's History show them.

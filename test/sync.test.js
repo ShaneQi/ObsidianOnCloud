@@ -128,3 +128,19 @@ test("sync writes and deletes update the search index at once", async () => {
   await req(e, "DELETE", file("Zoo.md"), { headers: { "If-Match": data.etag } });
   assert.deepEqual(await index.search("okapi", "", 10), []);
 });
+
+test("a new file with ':' in its name is stored under a safe name; edits to an existing one still work", async () => {
+  const e = env();
+  const put = (p, body, headers) => req(e, "PUT", file(p), { body, headers });
+  let r = await put("Lab/W:EGFR.pdf", "pdf", { "If-None-Match": "*" });
+  assert.equal(r.status, 201);
+  assert.deepEqual([r.data.path, r.data.renamed_from], ["Lab/W-EGFR.pdf", "Lab/W:EGFR.pdf"]);
+  r = await put("Lab/W*EGFR.pdf", "other", { "If-None-Match": "*" });
+  assert.equal(r.data.path, "Lab/W-EGFR 2.pdf", "a taken safe name gets a number");
+  assert.deepEqual([...e.VAULT.objects.keys()].sort(), ["Lab/W-EGFR 2.pdf", "Lab/W-EGFR.pdf"]);
+  // A file that already has a bad name (synced before this rule) can still be replaced in place.
+  const old = await e.VAULT.put("Old:name.md", "a");
+  r = await put("Old:name.md", "b", { "If-Match": `"${old.etag}"` });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.path, "Old:name.md");
+});

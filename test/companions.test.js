@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
-import { reconcile } from "../src/sync-worker.js";
+import { hourly, reconcile } from "../src/sync-worker.js";
 import { companionInfo, findWork, linkTarget, parseFrontMatter } from "../src/companions.js";
 import { SearchIndex } from "../src/search-index.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
@@ -105,6 +105,50 @@ test("findWork: ambiguous rename stays orphan + new", () => {
     [{ path: "old.png.md", source: "old.png", source_etag: "e", orphan: false }],
   );
   assert.deepEqual(w.map((i) => i.type), ["new", "new", "orphan"]);
+});
+
+test("new files and move targets with names some devices refuse get a safe name", async () => {
+  const r2 = new FakeR2();
+  const e = { ...ACCESS_ENV, VAULT: r2, ALLOW_WRITES: "true" };
+  const call = async (name, args) => {
+    const res = await worker.fetch(
+      new Request("https://vault.example/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      }),
+      e,
+    );
+    const r = (await res.json()).result;
+    assert.equal(r.isError, undefined, r.content[0].text);
+    return r.structuredContent;
+  };
+  let out = await call("write_note", { path: "Lab/W:EGFR.pdf.md", content: "x" });
+  assert.deepEqual([out.path, out.renamed_from], ["Lab/W-EGFR.pdf.md", "Lab/W:EGFR.pdf.md"]);
+  out = await call("create_upload_link", { path: "Lab/what?.pdf" });
+  assert.deepEqual([out.path, out.renamed_from], ["Lab/what-.pdf", "Lab/what?.pdf"]);
+  await r2.device("Lab/A:B.pdf", "pdf");
+  out = await call("move_note", { from: "Lab/A:B.pdf", to: "Lab/A*B.pdf" });
+  assert.deepEqual([out.path, out.renamed_from], ["Lab/A-B.pdf", "Lab/A*B.pdf"]);
+  assert.equal(r2.objects.has("Lab/A:B.pdf"), false);
+});
+
+test("the hourly job renames bad names, file first, and the companion's links follow", async () => {
+  const { env, r2, work, etag } = setup();
+  const pdf = "Lab/CBC (DIFF:PLT).pdf";
+  await r2.device(pdf, "pdf bytes");
+  await r2.device(`${pdf}.md`, note({ source: pdf, etag: etag(pdf) }, `![[${pdf}]]\ntext`));
+  await r2.device("Lab/W-EGFR.md", "taken");
+  await r2.device("Lab/W:EGFR.md", "note");
+  await hourly(env);
+  const keys = [...r2.objects.keys()].filter((k) => !k.startsWith(".") && !k.startsWith("Agents/")).sort();
+  assert.deepEqual(keys, ["Lab/CBC (DIFF-PLT).pdf", "Lab/CBC (DIFF-PLT).pdf.md", "Lab/W-EGFR 2.md", "Lab/W-EGFR.md"]);
+  const text = await (await r2.get("Lab/CBC (DIFF-PLT).pdf.md")).text();
+  assert.match(text, /source: "\[\[Lab\/CBC \(DIFF-PLT\)\.pdf\]\]"/);
+  assert.match(text, /!\[\[Lab\/CBC \(DIFF-PLT\)\.pdf\]\]/);
+  assert.equal((await work()).total, 0);
+  const log = await (await r2.get("Agents/Index logs.md")).text();
+  assert.match(log, /renamed Lab\/CBC \(DIFF:PLT\)\.pdf to Lab\/CBC \(DIFF-PLT\)\.pdf/);
 });
 
 test("list_companion_work end to end: index, agent writes, rename, orphan", async () => {

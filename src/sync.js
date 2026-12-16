@@ -17,6 +17,7 @@
 import { UserError } from "./errors.js";
 import { isTextFile } from "./search-index.js";
 import { Vault, contentType, isHidden, normalizePath } from "./vault.js";
+import { isBadPath, safePath } from "./names.js";
 
 const json = (body, status = 200, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
@@ -53,6 +54,33 @@ export async function manifest(bucket) {
   return { files };
 }
 
+/**
+ * A new file whose name some devices can't create (":" from a Mac, for
+ * example) is stored under a safe name instead ("-" for each bad character,
+ * then " 2", " 3"… if that is taken). The response's `path` and
+ * `renamed_from` say so. An older plugin that sent it then sees its old name
+ * gone from the server on its next run, moves its copy to the trash and
+ * downloads the new name, so every device ends up with the safe name.
+ */
+async function createRenamed(bucket, vault, path, body, mtime) {
+  const safe = safePath(path);
+  const dot = safe.lastIndexOf(".");
+  const [stem, ext] = dot > safe.lastIndexOf("/") + 1 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, ""];
+  for (let n = 1; n <= 100; n++) {
+    const target = n === 1 ? safe : `${stem} ${n}${ext}`;
+    const put = await bucket.put(target, body, {
+      httpMetadata: { contentType: contentType(target) },
+      customMetadata: { mtime, ctime: mtime },
+      onlyIf: new Headers({ "If-None-Match": "*" }),
+    });
+    if (!put) continue; // taken: try the next number
+    const text = isTextFile(target) ? new TextDecoder().decode(body) : null;
+    await vault.reindex((ix) => ix.upsert({ path: target, etag: put.etag, size: put.size, modified: put.uploaded.toISOString() }, text));
+    return json({ path: target, renamed_from: path, etag: put.etag, size: put.size, mtime: Number(mtime) }, 201, { ETag: `"${put.etag}"` });
+  }
+  return json({ error: `NO_FREE_NAME: '${safe}' and 99 numbered names are taken` }, 409);
+}
+
 export async function handleSync(request, bucket, index = null, now = () => new Date()) {
   const url = new URL(request.url);
   const vault = new Vault(bucket, now, index);
@@ -81,6 +109,7 @@ export async function handleSync(request, bucket, index = null, now = () => new 
       const create = request.headers.get("If-None-Match")?.trim() === "*";
       if (!ifMatch && !create) return json({ error: "PRECONDITION_REQUIRED: send If-Match or If-None-Match: *" }, 428);
       const body = await request.arrayBuffer();
+      if (create && isBadPath(path)) return createRenamed(bucket, vault, path, body, mtimeFrom(request, now));
       const current = await bucket.get(path);
       if (create ? current : current?.etag !== ifMatch) return precondition(current);
       const mtime = mtimeFrom(request, now);
