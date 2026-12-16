@@ -91,18 +91,20 @@ test("bad JSON, unknown method, notifications and batches", async () => {
 test("every tool has a title, description, schema and accurate annotations", async () => {
   const { body } = await rpc(env(), "tools/list");
   const tools = Object.fromEntries(body.result.tools.map((t) => [t.name, t]));
-  assert.equal(Object.keys(tools).length, 12);
+  assert.equal(Object.keys(tools).length, 14);
   for (const t of Object.values(tools)) {
     assert.ok(t.title && t.description && t.inputSchema?.type === "object", t.name);
     assert.equal(t.annotations.openWorldHint, false, t.name);
   }
-  for (const n of ["list_notes", "read_note", "search_notes", "list_note_versions", "read_note_version", "reindex_search"]) {
+  for (const n of ["list_notes", "read_note", "search_notes", "list_note_versions", "read_note_version", "reindex_search", "read_file"]) {
     assert.equal(tools[n].annotations.readOnlyHint, true, n);
   }
-  for (const n of ["write_note", "replace_in_note", "move_note", "delete_note", "restore_note_version"]) {
+  for (const n of ["write_note", "replace_in_note", "move_note", "delete_note", "restore_note_version", "write_file"]) {
     assert.equal(tools[n].annotations.destructiveHint, true, n);
   }
   assert.equal(tools.append_note.annotations.destructiveHint, false);
+  // write_file offers file references in the wording the Claude app recognises.
+  assert.match(tools.write_file.description, /^FILE REFERENCES: to upload a file you can read here, don't type its base64; set base64Content to a file reference, sha256:<64 lowercase hex>:<its absolute path, with \/ between folders>\. The app fills in the file's content when the call runs\./);
 });
 
 // ---------- writes gate ----------

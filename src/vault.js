@@ -42,7 +42,7 @@ export const folderPrefix = (input) => (input == null || input.trim() === "" || 
 
 const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOString(), version: o.etag });
 
-const bytes = (s) => new TextEncoder().encode(s).length;
+const bytes = (s) => (typeof s === "string" ? new TextEncoder().encode(s).length : s.byteLength);
 
 export class Vault {
   /** `index`: an optional SearchIndex, updated after every change made here. */
@@ -92,6 +92,14 @@ export class Vault {
     return { ...info(o), content: await o.text() };
   }
 
+  /** The raw bytes of any file, with its info and stored content type. */
+  async readBytes(input) {
+    const path = visiblePath(input);
+    const o = await this.bucket.get(path);
+    if (!o) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
+    return { ...info(o), mimeType: contentType(path), bytes: new Uint8Array(await o.arrayBuffer()) };
+  }
+
   /** Copies the current object to .history/ before it changes. */
   async backup(o, body, reason) {
     const stamp = `${this.now().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}`;
@@ -103,7 +111,8 @@ export class Vault {
 
   /**
    * Creates or replaces a file. Replacing needs the `version` from a read, so
-   * a change Claude has not seen is never overwritten.
+   * a change Claude has not seen is never overwritten. `content` is text or
+   * bytes (Uint8Array, for write_file).
    */
   async write(input, content, version, dryRun = false) {
     const path = visiblePath(input);
@@ -124,7 +133,8 @@ export class Vault {
       onlyIf: current ? { etagMatches: current.etag } : undefined,
     });
     if (!put) throw new UserError(`CHANGED: '${path}' changed while writing. Read it again.`);
-    await this.reindex((ix) => ix.upsert(info(put), content));
+    const text = typeof content === "string" ? content : isTextFile(path) ? new TextDecoder().decode(content) : null;
+    await this.reindex((ix) => ix.upsert(info(put), text));
     return { ...info(put), action: current ? "replaced" : "created" };
   }
 

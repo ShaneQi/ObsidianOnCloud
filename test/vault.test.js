@@ -164,3 +164,52 @@ test("search: names, text with snippets, case-insensitive, scan cap reported", a
   assert.equal(out.notes_total, 3);
   assert.equal((await call("search_notes", { query: "basil", folder: "Daily" })).out.results.length, 1);
 });
+
+test("write_file stores bytes from base64 and read_file returns them as an image or an embedded file", async () => {
+  const { r2, call } = setup();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0x80, 0xfe]);
+  const b64 = Buffer.from(png).toString("base64");
+  const dry = await call("write_file", { path: "img/a.png", base64Content: b64, dry_run: true });
+  assert.equal(dry.out.size_after, png.length);
+  assert.equal(r2.objects.size, 0);
+  const w = await call("write_file", { path: "img/a.png", base64Content: b64 });
+  assert.equal(w.out.action, "created");
+  const stored = r2.objects.get("img/a.png");
+  assert.deepEqual([...stored.bytes], [...png]);
+  assert.equal(stored.httpMetadata.contentType, "image/png");
+  // Replacing needs the version; URL-safe base64 without padding works too.
+  assert.match((await call("write_file", { path: "img/a.png", base64Content: "AQID" })).error, /^EXISTS/);
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0xfb, 0xff]);
+  const r = await call("write_file", { path: "img/a.png", base64Content: Buffer.from(pdf).toString("base64url"), version: w.out.version });
+  assert.equal(r.out.action, "replaced");
+  assert.deepEqual([...r2.objects.get("img/a.png").bytes], [...pdf]);
+  assert.ok([...r2.objects.keys()].some((k) => k.startsWith(".history/img/a.png/")));
+
+  await call("write_file", { path: "docs/b.pdf", base64Content: Buffer.from(pdf).toString("base64") });
+  await call("write_file", { path: "img/c.png", base64Content: b64 });
+  const raw = async (name, args) => {
+    const { default: worker } = await import("../src/index.js");
+    const res = await worker.fetch(new Request("https://vault.example/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), { ...ACCESS_ENV, VAULT: r2, ALLOW_WRITES: "true" });
+    return (await res.json()).result;
+  };
+  const img = await raw("read_file", { path: "img/c.png" });
+  assert.deepEqual(img.content[2], { type: "image", data: b64, mimeType: "image/png" });
+  assert.equal(img.structuredContent.mimeType, "image/png");
+  const doc = await raw("read_file", { path: "docs/b.pdf" });
+  assert.equal(doc.content[2].type, "resource");
+  assert.equal(doc.content[2].resource.mimeType, "application/pdf");
+  assert.equal(doc.content[2].resource.blob, Buffer.from(pdf).toString("base64"));
+  assert.equal(doc.content[2].resource.uri, "obsidian-vault:///docs/b.pdf");
+});
+
+test("write_file refuses bad base64 and file references the app did not fill in", async () => {
+  const { r2, call } = setup();
+  assert.match((await call("write_file", { path: "x.bin", base64Content: "not base64!" })).error, /^INVALID_ARGUMENTS/);
+  const ref = `sha256:${"a".repeat(64)}:/mnt/user-data/uploads/photo.jpg`;
+  assert.match((await call("write_file", { path: "x.jpg", base64Content: ref })).error, /^UNFILLED_REFERENCE/);
+  assert.equal(r2.objects.size, 0);
+});
