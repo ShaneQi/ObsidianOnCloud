@@ -14,7 +14,8 @@ edits from devices and Claude instead of overwriting them.
   callouts, properties (front matter) and clickable task checkboxes.
   Edit, Read, and side-by-side Split views. Works on phones (the file list becomes a drawer).
 - Saves automatically about a second after you stop typing (or `Ctrl/Cmd+S`).
-- New note, rename or move, delete, download, version history with restore, and
+- New note, rename or move (links to the note in other notes and canvases are updated, as
+  in Obsidian), delete, download, version history with restore, and
   Rebuild search index (in the ⋯ menu).
 - Upload any file (images, PDFs, audio, anything): the ⤒ button or Upload files… in the
   ⋯ menu (asks for the folder), or drop files on a folder in the file list. Dropping or

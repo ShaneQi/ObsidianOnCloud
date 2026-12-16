@@ -7,6 +7,7 @@
 // checkboxes, YAML front matter shown as a properties table, and relative
 // links/images resolved against the vault.
 import { Marked } from "marked";
+import { makeResolver, relative } from "../../../src/links.js";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 const AUDIO = /\.(mp3|m4a|wav|ogg|flac)$/i;
@@ -229,45 +230,6 @@ function decodeSafe(s) {
   }
 }
 
-/** Resolves a relative link ("../x.md", "./x") against the current note's folder; others unchanged. */
-export function relative(currentPath, target) {
-  if (!target || !/^\.\.?\//.test(target) || !currentPath) return target;
-  const parts = currentPath.split("/").slice(0, -1);
-  for (const p of target.split("/")) {
-    if (p === "..") parts.pop();
-    else if (p !== ".") parts.push(p);
-  }
-  return parts.join("/");
-}
-
-/**
- * Obsidian-style link resolution over the vault's file list: an exact path
- * (with or without .md) wins, else the shortest path whose name matches.
- */
-export function makeResolver(paths) {
-  const exact = new Map();
-  const byName = new Map();
-  for (const p of paths) {
-    const lower = p.toLowerCase();
-    exact.set(lower, p);
-    if (lower.endsWith(".md")) exact.set(lower.slice(0, -3), exact.get(lower.slice(0, -3)) ?? p);
-    const name = lower.split("/").pop();
-    for (const key of name.endsWith(".md") ? [name, name.slice(0, -3)] : [name]) {
-      const list = byName.get(key) ?? [];
-      list.push(p);
-      byName.set(key, list);
-    }
-  }
-  for (const list of byName.values()) list.sort((a, b) => a.split("/").length - b.split("/").length || a.length - b.length);
-  return (target) => {
-    const t = target.trim().replace(/^\/+/, "").toLowerCase();
-    if (!t) return null;
-    if (exact.has(t)) return exact.get(t);
-    if (t.includes("/")) {
-      // A partial path: match the end of a full path.
-      const hit = [...exact.keys()].find((k) => k.endsWith(`/${t}`) || k.endsWith(`/${t}.md`));
-      return hit ? exact.get(hit) : null;
-    }
-    return byName.get(t)?.[0] ?? null;
-  };
-}
+// Link resolution is shared with the server's link updates on rename (../../../src/links.js),
+// so a link is rewritten exactly when this preview shows it pointing at the moved file.
+export { makeResolver, relative };

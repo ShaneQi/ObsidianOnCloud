@@ -619,12 +619,21 @@ async function renameOpen() {
   if (/\.md$/i.test(o.path) && !/\.[a-z0-9]+$/i.test(to)) to += ".md";
   try {
     await flush();
-    await api("POST", "/api/move", { body: JSON.stringify({ from: o.path, to }), headers: { "Content-Type": "application/json" } });
+    const r = await api("POST", "/api/move", { body: JSON.stringify({ from: o.path, to }), headers: { "Content-Type": "application/json" } });
     clearDraft(o.path);
     state.open = null;
     await loadManifest();
     location.hash = linkHref(to);
-    toast("Moved. Links to the old name were not updated.");
+    const n = r?.links_updated?.filter((u) => u.path !== to).length ?? 0;
+    const failed = r?.links_failed?.length ?? 0;
+    const unchecked = r?.links_not_checked?.length ?? 0;
+    toast(
+      `Moved${n ? `, and updated links in ${n} file${n === 1 ? "" : "s"}` : ""}.` +
+        (failed ? ` Couldn't update ${failed} file(s): ${r.links_failed.map((f) => f.path).join(", ")}.` : "") +
+        (unchecked ? ` ${unchecked} more file(s) weren't checked; rename again to finish.` : "") +
+        (r?.links_note ? ` ${r.links_note}.` : ""),
+      n || failed || unchecked ? 6000 : 3500,
+    );
   } catch (e) {
     showError(e, "Couldn't move");
   }

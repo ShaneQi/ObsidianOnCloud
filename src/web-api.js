@@ -8,7 +8,8 @@
 // On top of that:
 //
 //   GET  /web/search?q=Q[&folder=F][&limit=N]   search_notes (D1 index or scan)
-//   POST /web/move   {"from": P, "to": Q}        move_note (links not updated)
+//   POST /web/move   {"from": P, "to": Q[, "updateLinks": false]}
+//                                               move_note (updates links to it)
 //   GET  /web/versions?path=P                   list_note_versions
 //   GET  /web/version?path=P&id=ID              read_note_version
 //   POST /web/reindex                           one search index rebuild batch
@@ -41,7 +42,7 @@ export async function handleWebApi(request, bucket, index = null, now = () => ne
         if (typeof body?.from !== "string" || typeof body?.to !== "string") {
           throw new UserError("INVALID_ARGUMENTS: send {\"from\": path, \"to\": path}");
         }
-        return json(await vault.move(body.from, body.to));
+        return json(await vault.move(body.from, body.to, false, { updateLinks: body.updateLinks !== false }));
       }
       case "/web/versions":
         if (request.method !== "GET") return notAllowed("GET");

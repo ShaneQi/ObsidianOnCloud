@@ -286,11 +286,16 @@ export const TOOLS = [
     }),
 
   tool("move_note", "Move or rename a note",
-    "Move or rename a note. Refused if the destination exists. Links in other notes are not updated.",
-    { from: path, to: path, dry_run: dryRun }, OVERWRITE,
+    "Move or rename a note or any other file. Refused if the destination exists. Links to it in other notes and canvases " +
+    "([[wikilinks]], embeds, Markdown links) are updated to the new path, as Obsidian does, unless update_links is false; " +
+    "the result lists the notes changed (links_updated).",
+    { from: path, to: path, update_links: bool("false: move only, leave links in other notes as they are (default true)"), dry_run: dryRun },
+    OVERWRITE,
     async ({ args, vault }) => {
-      const r = await vault.move(args.from, args.to, args.dry_run);
-      return { summary: `${r.dry_run ? "Would move" : "Moved"} ${r.from} to ${r.dry_run ? r.to : r.path}`, data: r };
+      const r = await vault.move(args.from, args.to, args.dry_run, { updateLinks: args.update_links ?? true });
+      const n = (r.dry_run ? r.links_to_update : r.links_updated)?.length;
+      const links = n == null ? "" : `; ${r.dry_run ? "would update" : "updated"} links in ${n} file(s)`;
+      return { summary: `${r.dry_run ? "Would move" : "Moved"} ${r.from} to ${r.dry_run ? r.to : r.path}${links}`, data: r };
     }),
 
   tool("delete_note", "Delete a note",
