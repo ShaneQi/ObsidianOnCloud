@@ -112,7 +112,7 @@ test("device edits, new notes and deletions are picked up; unchanged notes aren'
   await r2.delete("B.md");
   let gets = 0;
   const get = r2.get.bind(r2);
-  r2.get = (k) => (gets++, get(k));
+  r2.get = (k) => (k === "Agents/Index logs.md" || gets++, get(k)); // the index log's own read doesn't count
   const stats = await sync();
   assert.equal(gets, 2, "only A and D are read");
   assert.deepEqual([stats.indexed, stats.removed, stats.files], [2, 1, 3]);

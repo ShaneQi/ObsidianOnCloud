@@ -46,7 +46,31 @@ Setup (once): Zero Trust > Access > Applications, add a self-hosted application 
 Everyone). Access uses the most specific path, so `/mcp` stays behind sign-in; the Worker only
 accepts a valid token on `/upload/`.
 
-### Companion notes
+### Index logs
+
+Every search index event goes to the vault note `Agents/Index logs.md`, one line each, oldest
+first, labelled with who caused it (`mcp`, `sync`, `web`, `upload link`, `cron`):
+
+```
+- 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
+- 2026-12-16 07:05:13 UTC · sync · FAILED to index Notes/a.md: D1 unavailable
+- 2026-12-16 08:00:03 UTC · cron · run: 45 files, 2 indexed, 0 removed, 0 pending (812 ms)
+```
+
+That covers index writes and deletes from every Worker, each file the cron or a rebuild batch
+indexes or removes, a summary per cron run and rebuild batch (`reindex_search`, the plugin's and
+the editor's rebuild), failures, and writes that had to create missing tables first
+([`src/index-log.js`](src/index-log.js)):
+
+- The note is written straight to R2 (no `.history/` copy, no index update), and the index
+  skips its path everywhere, so logging never logs itself, even when a device edits the note.
+  `search_notes` doesn't search it.
+- Appends are conditional on the etag and retried, so Workers logging at once all land.
+- Past about 200 KB the oldest lines are dropped (down to 150 KB), since every device syncs it.
+- Logging never fails a write; if it can't write, it only prints to the console.
+- Cost: each event is one R2 read and one write (an hourly cron run with nothing to do logs
+  one line).
+
 
 Every file that isn't a Markdown note (PDF, image, audio, Word, anything) gets a companion
 note next to it, named after the file's full name plus `.md` (`Scans/Report.pdf` ->

@@ -6,7 +6,7 @@
 // an upload page; PUT stores the body through the sync API write (etag
 // condition, .history/ backup, index update), with If-None-Match: * for a new
 // file or If-Match for a replace, so each link works once.
-import { SearchIndex } from "./search-index.js";
+import { searchIndexFromEnv } from "./search-index.js";
 import { linkSecret, validSecret, verifyUploadToken } from "./upload-links.js";
 import { handleWebApi } from "./web-api.js";
 
@@ -99,7 +99,7 @@ export async function handleUploadLink(request, env) {
   const headers = new Headers({ "Content-Type": "application/octet-stream", "X-Mtime": String(Date.now() / 1000) });
   if (link.version) headers.set("If-Match", `"${link.version}"`);
   else headers.set("If-None-Match", "*");
-  const index = env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null;
+  const index = searchIndexFromEnv(env, "upload link");
   // The same write path as the plugin and the editor: etag condition, .history/ backup, index update.
   const res = await handleWebApi(new Request(`https://vault-api/sync/file?path=${encodeURIComponent(link.path)}`, {
     method: "PUT", headers, body: request.body, duplex: "half",

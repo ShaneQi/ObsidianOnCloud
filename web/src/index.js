@@ -23,7 +23,7 @@
 // without a CORS preflight this Worker never answers.
 import { accessConfig, accessToken, verifyAccessJwt } from "../../src/access.js";
 import { contentType } from "../../src/content-types.js";
-import { SearchIndex } from "../../src/search-index.js";
+import { searchIndexFromEnv } from "../../src/search-index.js";
 import { handleWebApi } from "../../src/web-api.js";
 
 const CSRF_HEADER = "X-Requested-With";
@@ -120,7 +120,7 @@ async function api(request, env, url, claims) {
     const v = request.headers.get(h);
     if (v != null) headers.set(h, v);
   }
-  const index = env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null;
+  const index = searchIndexFromEnv(env, "web");
   const res = await handleWebApi(new Request(`https://vault-api${target}${url.search}`, {
     method: request.method,
     headers,
