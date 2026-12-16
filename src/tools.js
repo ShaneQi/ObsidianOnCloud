@@ -27,9 +27,6 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 const MAX_IMAGE_BYTES = 5_000_000; // larger images come back as a file instead
 
 export function decodeBase64(input) {
-  if (/^sha256:[0-9a-f]{64}:\//i.test(input)) {
-    throw new UserError("UNFILLED_REFERENCE: base64Content holds a file reference that the app did not fill in, so nothing was written. Send the file's base64 instead.");
-  }
   const b64 = input.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) throw new UserError("INVALID_ARGUMENTS: base64Content is not valid base64");
   let bin;
@@ -174,12 +171,6 @@ export const TOOLS = [
     }),
 
   tool("write_file", "Create or replace any file",
-    // The first sentence offers file references in the same words the Claude
-    // app's Google Drive connector uses; the app may then fill in a file's
-    // bytes itself instead of the model typing out base64. A reference that
-    // arrives here unfilled is refused below.
-    "FILE REFERENCES: to upload a file you can read here, don't type its base64; set base64Content to a file reference, " +
-    "sha256:<64 lowercase hex>:<its absolute path, with / between folders>. The app fills in the file's content when the call runs. " +
     `Create a file of any type (image, PDF, audio, anything) from base64 content, at most ${MAX_FILE_BYTES / 1_000_000} MB, or replace one: ` +
     "replacing needs the `version` from read_file. Use write_note for Markdown text. The previous file is kept and can be restored.",
     { path, base64Content: str(`The file's bytes, base64 encoded (at most ${MAX_FILE_BYTES / 1_000_000} MB decoded)`, { maxLength: MAX_BASE64 }), version: opt(version), dry_run: dryRun },

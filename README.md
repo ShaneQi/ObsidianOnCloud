@@ -21,8 +21,7 @@ MCP tools:
   25 MB: images come back as an MCP image, other files as an embedded resource blob)
 - **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
   `replace_in_note`, `move_note`, `delete_note`, `restore_note_version`, `write_file` (any file
-  up to 25 MB from base64; its description offers Claude-app file references, so the app can
-  fill in the bytes of a file it holds instead of the model typing base64)
+  up to 25 MB from base64)
 
 ## How it works
 

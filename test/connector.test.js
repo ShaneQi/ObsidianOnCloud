@@ -103,8 +103,6 @@ test("every tool has a title, description, schema and accurate annotations", asy
     assert.equal(tools[n].annotations.destructiveHint, true, n);
   }
   assert.equal(tools.append_note.annotations.destructiveHint, false);
-  // write_file offers file references in the wording the Claude app recognises.
-  assert.match(tools.write_file.description, /^FILE REFERENCES: to upload a file you can read here, don't type its base64; set base64Content to a file reference, sha256:<64 lowercase hex>:<its absolute path, with \/ between folders>\. The app fills in the file's content when the call runs\./);
 });
 
 // ---------- writes gate ----------

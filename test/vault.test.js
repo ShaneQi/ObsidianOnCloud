@@ -206,10 +206,9 @@ test("write_file stores bytes from base64 and read_file returns them as an image
   assert.equal(doc.content[2].resource.uri, "obsidian-vault:///docs/b.pdf");
 });
 
-test("write_file refuses bad base64 and file references the app did not fill in", async () => {
+test("write_file refuses bad base64", async () => {
   const { r2, call } = setup();
   assert.match((await call("write_file", { path: "x.bin", base64Content: "not base64!" })).error, /^INVALID_ARGUMENTS/);
-  const ref = `sha256:${"a".repeat(64)}:/mnt/user-data/uploads/photo.jpg`;
-  assert.match((await call("write_file", { path: "x.jpg", base64Content: ref })).error, /^UNFILLED_REFERENCE/);
+  assert.match((await call("write_file", { path: "x.jpg", base64Content: `sha256:${"a".repeat(64)}:/tmp/photo.jpg` })).error, /^INVALID_ARGUMENTS/);
   assert.equal(r2.objects.size, 0);
 });
