@@ -152,7 +152,7 @@ export const TOOLS = [
   tool("list_companion_work", "List companion note work",
     "Companion notes: every file that isn't a Markdown note (PDF, image, audio, anything) gets a note named after the file " +
     "plus '.md' ('Scans/Report.pdf' -> 'Scans/Report.pdf.md') holding its text or a description. This lists the companions to " +
-    "create, update, move, or mark orphan (and, first, files to rename because some devices can't create their names), and returns the vault's rules note (`rules`) with them: follow those rules to do " +
+    "create, update, move, or mark orphan, and returns the vault's rules note (`rules`) with them: follow those rules to do " +
     "each item, using read_file, read_note, write_note, replace_in_note and move_note. Items are in the order to do them. " +
     "Files come from a live listing of the vault and companion notes from the search index, so uploads show at once and your own " +
     "changes through this server drop out at once: call again for the next page " +

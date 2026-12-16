@@ -107,22 +107,16 @@ test("findWork: ambiguous rename stays orphan + new", () => {
   assert.deepEqual(w.map((i) => i.type), ["new", "new", "orphan"]);
 });
 
-test("findWork: a file with ':' is renamed first, then its companion moves", () => {
+test("findWork: a file with ':' gets a companion with a safe name, and the file is left alone", () => {
   const pdf = "Lab/CBC (DIFF:PLT).pdf";
-  const note = `${pdf}.md`;
-  const row = { path: note, source: pdf, source_etag: "e", orphan: false };
-  const before = findWork(
-    [{ path: pdf, etag: "e" }, { path: note, etag: "x" }, { path: "Lab/a?.md", etag: "y" }, { path: "Lab/a-.md", etag: "z" }],
-    [row],
-  );
-  assert.deepEqual(before, [
-    { type: "rename_file", file: pdf, to: "Lab/CBC (DIFF-PLT).pdf", etag: "e" },
-    { type: "rename_file", file: "Lab/a?.md", to: "Lab/a- 2.md", etag: "y" },
-  ]);
-  // After the agent moves the PDF, the companion (bad name too) moves to the new name.
-  const after = findWork([{ path: "Lab/CBC (DIFF-PLT).pdf", etag: "e" }, { path: note, etag: "x" }], [row]);
-  assert.deepEqual(after, [
-    { type: "move", note, to: "Lab/CBC (DIFF-PLT).pdf.md", file: "Lab/CBC (DIFF-PLT).pdf", etag: "e", from_file: pdf, stale: false },
+  assert.deepEqual(findWork([{ path: pdf, etag: "e" }], []), [{ type: "new", file: pdf, etag: "e", note: "Lab/CBC (DIFF-PLT).pdf.md" }]);
+  // Once written there (source keeps the real name), nothing is left to do.
+  const note = "Lab/CBC (DIFF-PLT).pdf.md";
+  assert.deepEqual(findWork([{ path: pdf, etag: "e" }, { path: note, etag: "x" }], [{ path: note, source: pdf, source_etag: "e", orphan: false }]), []);
+  // A companion named before this rule, with the bad name, moves to the safe one.
+  const old = `${pdf}.md`;
+  assert.deepEqual(findWork([{ path: pdf, etag: "e" }, { path: old, etag: "x" }], [{ path: old, source: pdf, source_etag: "e", orphan: false }]), [
+    { type: "move", note: old, to: note, file: pdf, etag: "e", stale: false },
   ]);
 });
 

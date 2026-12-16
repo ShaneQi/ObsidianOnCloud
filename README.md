@@ -108,9 +108,7 @@ use it. The server finds the work and an agent does it:
   so a file uploaded a second ago shows up whether or not the index has caught it. Only the
   note side (companion front matter) comes from D1.
 - `list_companion_work` compares every file's etag with its companion and returns, in the
-  order to do them: **rename_file** (a file whose name some devices can't create, such as
-  `W:EGFR.pdf` from a Mac: move it to `to`; its companion then shows up as a move),
-  **move** (a companion at the wrong path: its file was renamed or moved,
+  order to do them: **move** (a companion at the wrong path: its file was renamed or moved,
   found by the same etag, or it was named before this rule), **name_taken** (a regular note
   already holds the name), **stale** (the file changed, or came back after being marked
   orphan), **new** (no companion) and **orphan** (the file is gone and the note isn't marked
@@ -151,7 +149,8 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   `If-None-Match: *`, which the web editor and older plugins use (it adds " 2", " 3"… if the
   safe name is taken, and returns the `path` it used). An older plugin then sees its old
   name gone from the server and downloads the new one. Existing files with bad names can
-  still be edited in place; `list_companion_work` lists them to rename. The plugin (0.1.5+)
+  still be edited in place, and their companion notes get the safe name
+  (`W:EGFR.pdf` -> `W-EGFR.pdf.md`). The plugin (0.1.5+)
   renames such files on the device before it uploads them.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
