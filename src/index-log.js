@@ -1,9 +1,9 @@
 // A log of every search index event, kept as a vault note so it syncs to every
 // device and can be read anywhere: "Agents/Index logs.md" (INDEX_LOG_PATH).
-// One line per event, oldest first:
+// One line per event, newest first (new lines go right under the header):
 //
-//   - 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
 //   - 2026-12-16 08:00:03 UTC · cron · run: 45 files, 2 indexed, 0 removed, 0 pending (812 ms)
+//   - 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
 //
 // Rules that keep it from causing trouble:
 // - It is written straight to R2, not through Vault.write: no .history/ copy
@@ -12,14 +12,15 @@
 //   or an edit can't make it an index event either. search_notes won't find it.
 // - Appends are conditional on the etag and retried, so two Workers logging at
 //   once both land.
-// - Past MAX_CHARS, the oldest lines are dropped (down to TRIM_TO), so the
+// - Past MAX_CHARS, the oldest lines (at the bottom) are dropped (down to TRIM_TO), so the
 //   note that every device downloads stays small.
 // - Logging never fails or blocks the change it describes: errors are only
 //   written to the console.
 
 export const INDEX_LOG_PATH = "Agents/Index logs.md";
+// No "# Index logs" heading: Obsidian already shows the file name as the title.
 const HEADER =
-  "# Index logs\n\nEvery search index event, written by the vault Workers (oldest first; old lines are dropped past about 200 KB). " +
+  "Every search index event, written by the vault Workers (newest first; old lines are dropped past about 200 KB). " +
   "Don't edit this note: the Workers rewrite it.\n\n";
 export const MAX_CHARS = 200_000;
 const TRIM_TO = 150_000;
@@ -28,17 +29,21 @@ const ATTEMPTS = 6;
 const stamp = (d) => `${d.toISOString().slice(0, 19).replace("T", " ")} UTC`;
 const oneLine = (s) => String(s).replace(/\s+/g, " ").trim();
 
-/** The note's text with `lines` appended, the oldest lines dropped past the cap. */
+/**
+ * The note's text with `lines` (given oldest first) added at the top, newest
+ * first, under the header; past the cap the oldest lines (the bottom) go.
+ */
 export function appendLines(current, lines) {
-  let text = current && current.startsWith("# ") ? current : HEADER + (current ?? "");
-  if (!text.endsWith("\n")) text += "\n";
-  text += lines.map((l) => `${l}\n`).join("");
-  if (text.length <= MAX_CHARS) return text;
-  const body = text.slice(HEADER.length).split("\n").filter(Boolean);
-  let size = HEADER.length;
-  let keep = body.length;
-  while (keep > 0 && size + body[keep - 1].length + 1 <= TRIM_TO) size += body[--keep].length + 1;
-  return HEADER + body.slice(keep).map((l) => `${l}\n`).join("");
+  // The header is always HEADER; the event lines ("- ...") are kept in the order they stand.
+  const head = HEADER;
+  const old = (current ?? "").split("\n").filter((l) => l.startsWith("- "));
+  const body = [...[...lines].reverse(), ...old];
+  let size = head.length;
+  let keep = 0;
+  const all = body.reduce((n, l) => n + l.length + 1, head.length);
+  const limit = all <= MAX_CHARS ? Infinity : TRIM_TO;
+  while (keep < body.length && size + body[keep].length + 1 <= limit) size += body[keep++].length + 1;
+  return head + body.slice(0, keep).map((l) => `${l}\n`).join("");
 }
 
 export class IndexLog {
