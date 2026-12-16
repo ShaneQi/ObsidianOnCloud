@@ -7,6 +7,7 @@
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
 import { SearchIndex } from "./search-index.js";
+import { MIN_SECRET_LENGTH, validSecret } from "./upload-links.js";
 
 export class ConfigError extends Error {}
 
@@ -21,7 +22,12 @@ export function settingsFrom(env) {
   const writes = (env.ALLOW_WRITES ?? "false").trim().toLowerCase();
   if (writes !== "true" && writes !== "false") throw new ConfigError("ALLOW_WRITES must be true or false");
   const vaultName = (env.OBSIDIAN_VAULT ?? "").trim();
-  return { allowWrites: writes === "true", vaultName: vaultName || null };
+  // Upload links (create_upload_link) need both; without them the tool says so.
+  const webUrl = (env.WEB_URL ?? "").trim().replace(/\/+$/, "");
+  if (webUrl && !/^https:\/\/[^/]+$/.test(webUrl)) throw new ConfigError("WEB_URL must look like https://vault-web.example.com (no path)");
+  const linkSecret = (env.LINK_SECRET ?? "").trim();
+  if (linkSecret && !validSecret(linkSecret)) throw new ConfigError(`LINK_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
+  return { allowWrites: writes === "true", vaultName: vaultName || null, webUrl: webUrl || null, linkSecret: linkSecret || null };
 }
 
 function serverError(e) {

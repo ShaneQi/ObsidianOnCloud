@@ -21,7 +21,30 @@ MCP tools:
   25 MB: images come back as an MCP image, other files as an embedded resource blob)
 - **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
   `replace_in_note`, `move_note`, `delete_note`, `restore_note_version`, `write_file` (any file
-  up to 25 MB from base64)
+  up to 25 MB from base64), `create_upload_link` (a one-time link for uploading one file up
+  to 50 MB over plain HTTP, see below)
+
+### Upload links
+
+`create_upload_link` returns `https://<web editor host>/f/<token>`. The token is signed with
+`LINK_SECRET` (HMAC-SHA256, [`src/upload-links.js`](src/upload-links.js)) and names one vault
+path, the version it may replace (or none: the path must not exist), and an expiry (15 minutes
+by default, at most 60). The web editor Worker checks it and stores the body with the same
+sync-API write as the plugin, with `If-None-Match: *` or `If-Match`, so each link works once.
+An agent with a shell runs `curl --fail-with-body -T file '<url>'`; a person opens the link
+and gets an upload page.
+
+Setup (once):
+
+1. Make a random secret of at least 32 characters, e.g. `openssl rand -base64 32`, and set it
+   as the secret `LINK_SECRET` on both Workers:
+   `npx wrangler secret put LINK_SECRET` (repo root, for `obsidian-vault-mcp`) and the same in
+   `web/` (for `obsidian-vault-web`).
+2. On `obsidian-vault-mcp`, set the variable `WEB_URL`, e.g. `https://obsidian-vault-web.shaneqi.com`.
+3. Zero Trust > Access > Applications: add a self-hosted application for
+   `obsidian-vault-web.shaneqi.com/f/*` with one policy whose action is **Bypass** (include:
+   Everyone). Access uses the most specific path, so the rest of the editor stays behind
+   sign-in; the Worker itself only accepts a valid token on `/f/`.
 
 ## How it works
 
@@ -193,9 +216,9 @@ Variables (set in the dashboard; deploys keep them):
 
 | Worker | Variables |
 |---|---|
-| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional) |
+| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional); for upload links `WEB_URL` (the web editor's `https://` origin) and the secret `LINK_SECRET` |
 | `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
-| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
+| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional); for upload links the secret `LINK_SECRET` (the same value as on `obsidian-vault-mcp`) |
 
 Search index rebuild on demand, one 200-file batch per call, in every Worker: the
 `reindex_search` MCP tool, `POST /sync/reindex` (the plugin's "Rebuild server search

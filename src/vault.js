@@ -92,6 +92,12 @@ export class Vault {
     return { ...info(o), content: await o.text() };
   }
 
+  /** Info about a file, or null if there is none. */
+  async stat(input) {
+    const o = await this.bucket.head(visiblePath(input));
+    return o ? info(o) : null;
+  }
+
   /** The raw bytes of any file, with its info and stored content type. */
   async readBytes(input) {
     const path = visiblePath(input);

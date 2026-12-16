@@ -1,7 +1,8 @@
 // The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
 // result formatting. Vault logic lives in vault.js.
 import { UserError } from "./errors.js";
-import { Vault } from "./vault.js";
+import { signUploadToken } from "./upload-links.js";
+import { Vault, normalizePath } from "./vault.js";
 
 // ---------- argument schemas and checks ----------
 
@@ -13,6 +14,7 @@ const path = str("Vault path with extension, e.g. 'Projects/Plan.md'", { maxLeng
 const version = str("The `version` from read_note; refused if the note changed since", { maxLength: 128 });
 const dryRun = bool("true: report what would change and write nothing");
 const MAX_FILE_BYTES = 25_000_000; // decoded; the base64 request stays well inside a Worker's 128 MB
+const MAX_UPLOAD_BYTES = 50_000_000; // upload links: the web Worker's limit
 const MAX_BASE64 = Math.ceil(MAX_FILE_BYTES / 3) * 4;
 const content = str(`Full note text (at most ${MAX_CONTENT} characters)`, { maxLength: MAX_CONTENT });
 
@@ -180,6 +182,42 @@ export const TOOLS = [
       return { summary: r.dry_run ? `Would ${r.action} ${r.path} (${r.size_after} bytes)` : `${r.action === "created" ? "Created" : "Replaced"} ${r.path} (${r.size} bytes)`, data: r };
     }),
 
+  tool("create_upload_link", "Make an upload link",
+    "Make a one-time link for uploading a file into the vault over plain HTTP, so its bytes never pass through the conversation. " +
+    "With a shell, upload it yourself with the returned curl command; otherwise give the user the link: it opens an upload page in the browser. " +
+    `The link writes only this path, once, up to ${MAX_UPLOAD_BYTES / 1_000_000} MB, until it expires. ` +
+    "To replace an existing file, pass its `version` from read_file; without one, the path must not exist yet.",
+    {
+      path,
+      version: opt(str("The current `version` of the file to replace; omit to create a new file", { maxLength: 128 })),
+      expires_minutes: opt({ type: "integer", minimum: 1, maximum: 60, description: "How long the link works (default 15)" }),
+    },
+    OVERWRITE,
+    async ({ args, vault, settings }) => {
+      if (!settings.webUrl || !settings.linkSecret) {
+        throw new UserError("NOT_CONFIGURED: upload links need WEB_URL and LINK_SECRET on this server (and LINK_SECRET on the web editor)");
+      }
+      const current = await vault.stat(args.path);
+      const p = normalizePath(args.path);
+      if (current && !args.version) throw new UserError(`EXISTS: '${current.path}' already exists. Pass its version to replace it.`);
+      if (!current && args.version) throw new UserError(`NOT_FOUND: '${p}' does not exist`);
+      if (current && args.version !== current.version) throw new UserError(`CHANGED: '${current.path}' changed since version ${args.version}. Read it again.`);
+      const minutes = args.expires_minutes ?? 15;
+      const expiresAt = new Date(Date.now() + minutes * 60_000);
+      const target = current?.path ?? p;
+      const token = await signUploadToken(settings.linkSecret, { path: target, version: current?.version ?? null, expiresAt });
+      const url = `${settings.webUrl}/f/${token}`;
+      const data = {
+        path: target,
+        action: current ? "replace" : "create",
+        url,
+        curl: `curl --fail-with-body -T <file> '${url}'`,
+        expires: expiresAt.toISOString(),
+        max_bytes: MAX_UPLOAD_BYTES,
+      };
+      return { summary: `Upload link for ${target}, valid for ${minutes} minute(s), one use`, data };
+    }),
+
   tool("append_note", "Append to a note",
     "Add text to the end of an existing note, on a new line.",
     { path, text: str("Text to add", { maxLength: MAX_CONTENT }) }, WRITE,
@@ -277,7 +315,7 @@ export async function runTool(t, rawArgs, settings, stores) {
     if (t.write && !settings.allowWrites && !args.dry_run) {
       throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
     }
-    const { summary, data, blocks = [] } = await t.run({ args, vault: new Vault(stores.bucket, undefined, stores.index) });
+    const { summary, data, blocks = [] } = await t.run({ args, settings, vault: new Vault(stores.bucket, undefined, stores.index) });
     addUrls(data, settings.vaultName);
     console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
     return {
