@@ -18,7 +18,11 @@
 //   everything    the static editor in public/ (the ASSETS binding)
 //   else
 //
-// /health needs no sign-in. Requests that change something must carry
+// /health and /open need no sign-in. /open?vault=&file= is a page that sends
+// the browser on to obsidian://open with the same two values, so a link the
+// MCP server returns can be an https link (tappable in the Claude app) and
+// still open the note in the Obsidian app. It reads nothing from the vault and
+// shows only what its own URL holds. Requests that change something must carry
 // X-Requested-With: vault-web, which a page on another site can't send
 // without a CORS preflight this Worker never answers.
 import { accessConfig, accessToken, verifyAccessJwt } from "../../src/access.js";
@@ -140,10 +144,67 @@ async function api(request, env, url, claims) {
   return out;
 }
 
+const escapeHtml = (s) =>
+  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// The /open page's one script: follow the "Open in Obsidian" link at once.
+const OPEN_SCRIPT = 'location.replace(document.getElementById("open").href);';
+let openScriptHash;
+async function openScriptCsp() {
+  if (!openScriptHash) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(OPEN_SCRIPT));
+    openScriptHash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+  }
+  return `default-src 'none'; script-src 'sha256-${openScriptHash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+}
+
+/** obsidian://open link for a vault and a vault-relative file path. */
+export const obsidianLink = (vault, file) =>
+  `obsidian://open?vault=${encodeURIComponent(vault)}&file=${encodeURIComponent(file)}`;
+
+/** GET /open?vault=&file=: a page that opens the note in the Obsidian app. */
+export async function openPage(url) {
+  const vault = url.searchParams.get("vault") ?? "";
+  const file = (url.searchParams.get("file") ?? "").replace(/^\/+/, "");
+  if (!vault || !file) return text("Usage: /open?vault=<vault name>&file=<path in the vault>\n", 400);
+  const app = obsidianLink(vault, file);
+  const web = `/#/${file.split("/").map(encodeURIComponent).join("/")}`;
+  const name = escapeHtml(file.split("/").pop().replace(/\.md$/i, ""));
+  const body = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Open ${name} in Obsidian</title>
+<style>
+body{font:17px/1.5 -apple-system,system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.25rem;text-align:center;color:#222;background:#fff}
+@media (prefers-color-scheme:dark){body{color:#ddd;background:#1e1e1e}a.alt{color:#9ab}}
+a.btn{display:inline-block;margin:1rem 0;padding:.75rem 1.5rem;border-radius:.6rem;background:#7c3aed;color:#fff;text-decoration:none;font-weight:600}
+p.path{word-break:break-all;opacity:.7;font-size:.9em}
+</style></head><body>
+<h1>${name}</h1>
+<p class="path">${escapeHtml(vault)} / ${escapeHtml(file)}</p>
+<a id="open" class="btn" href="${escapeHtml(app)}">Open in Obsidian</a>
+<p><a class="alt" href="${escapeHtml(web)}">Open in the web editor instead</a></p>
+<script>${OPEN_SCRIPT}</script>
+</body></html>
+`;
+  return new Response(body, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": await openScriptCsp(),
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex",
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/health" || url.pathname === "/healthz") return text("ok\n", 200);
+    if (url.pathname === "/open" && ["GET", "HEAD"].includes(request.method)) return openPage(url);
 
     const { error, claims } = await signedIn(request, env);
     if (error) return error;

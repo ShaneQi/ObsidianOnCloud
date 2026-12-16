@@ -252,7 +252,7 @@ export const TOOLS = [
       const data = {
         path: target,
         action: current ? "replace" : "create",
-        // Not "url": that field holds the obsidian:// link for `path` (addUrls).
+        // Not "url": that field holds the link that opens `path` in Obsidian (addUrls).
         upload_url: url,
         curl: `curl --fail-with-body -T <file> '${url}'`,
         expires: expiresAt.toISOString(),
@@ -346,10 +346,19 @@ export function listTools(settings) {
   }));
 }
 
-/** obsidian:// link that opens a note in the app, when OBSIDIAN_VAULT is set. */
-function addUrls(data, vaultName) {
+/**
+ * Link that opens a note in the Obsidian app, when OBSIDIAN_VAULT is set: the web editor's
+ * https /open page when WEB_URL is set (it forwards to obsidian://open; chat apps only make
+ * https links tappable), else the obsidian:// link itself.
+ */
+export function noteUrl(path, vaultName, webUrl) {
+  const query = `vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(path)}`;
+  return webUrl ? `${webUrl}/open?${query}` : `obsidian://open?${query}`;
+}
+
+function addUrls(data, vaultName, webUrl) {
   if (!vaultName || !data || typeof data !== "object") return data;
-  const url = (p) => `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(p)}`;
+  const url = (p) => noteUrl(p, vaultName, webUrl);
   if (typeof data.path === "string" && !data.deleted) data.url = url(data.path);
   for (const list of [data.files, data.results]) if (Array.isArray(list)) for (const f of list) f.url = url(f.path);
   return data;
@@ -364,7 +373,7 @@ export async function runTool(t, rawArgs, settings, stores) {
       throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
     }
     const { summary, data, blocks = [] } = await t.run({ args, settings, vault: new Vault(stores.bucket, undefined, stores.index) });
-    addUrls(data, settings.vaultName);
+    addUrls(data, settings.vaultName, settings.webUrl);
     console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
     return {
       content: [{ type: "text", text: summary }, { type: "text", text: JSON.stringify(data, null, 2) }, ...blocks],

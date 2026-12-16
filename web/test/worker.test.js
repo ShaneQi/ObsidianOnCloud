@@ -30,6 +30,24 @@ test("everything else needs a person's Access sign-in", async () => {
   assert.equal((await req(env({ CF_ACCESS_AUD: undefined }), "GET", "/")).status, 500);
 });
 
+test("/open needs no sign-in and forwards to obsidian://open", async () => {
+  const res = await req(env(), "GET", "/open?vault=My%20Vault&file=Daily%2FA%20%26%20%3Cb%3E.md", { token: null });
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /href="obsidian:\/\/open\?vault=My%20Vault&amp;file=Daily%2FA%20%26%20%3Cb%3E\.md"/);
+  assert.match(html, /href="\/#\/Daily\/A%20%26%20%3Cb%3E\.md"/, "web editor fallback");
+  assert.match(html, /<h1>A &amp; &lt;b&gt;<\/h1>/, "file name is escaped");
+  assert.doesNotMatch(html, /<b>/);
+  const csp = res.headers.get("Content-Security-Policy");
+  assert.match(csp, /script-src 'sha256-[A-Za-z0-9+/=]+'/);
+  const script = html.match(/<script>(.*)<\/script>/)[1];
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script));
+  assert.ok(csp.includes(btoa(String.fromCharCode(...new Uint8Array(digest)))), "CSP hash matches the script");
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.equal((await req(env(), "GET", "/open?file=a.md", { token: null })).status, 400);
+  assert.equal((await req(env(), "POST", "/open?vault=V&file=a.md", { token: null })).status, 401, "only GET is open");
+});
+
 test("the page is served with a strict CSP", async () => {
   const res = await req(env(), "GET", "/");
   assert.equal(res.status, 200);
