@@ -103,3 +103,18 @@ test("past the cap the oldest lines are dropped and the header stays", () => {
   assert.ok(text.endsWith(`- line 2999 ${"x".repeat(80)}\n`));
   assert.ok(!text.includes("- line 0 "));
 });
+
+test("INDEX_LOG=false turns logging off; unset or true keeps it on", async () => {
+  const { indexLogOn } = await import("../src/search-index.js");
+  assert.equal(indexLogOn({}), true);
+  assert.equal(indexLogOn({ INDEX_LOG: "" }), true);
+  assert.equal(indexLogOn({ INDEX_LOG: "true" }), true);
+  assert.equal(indexLogOn({ INDEX_LOG: "false" }), false);
+  assert.equal(indexLogOn({ INDEX_LOG: " FALSE " }), false);
+  const { env, sync } = setup();
+  env.INDEX_LOG = "false";
+  await reconcile(env);
+  assert.equal((await sync("PUT", "a.md", "a", { "If-None-Match": "*" })).status, 201);
+  assert.equal(env.VAULT.objects.has(INDEX_LOG_PATH), false);
+  assert.equal(env.SEARCH.sqlite.prepare("SELECT count(*) AS n FROM files").get().n, 1, "indexing itself is unaffected");
+});

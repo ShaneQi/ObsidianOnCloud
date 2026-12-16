@@ -36,11 +36,14 @@ const row = (f) => [f.path, f.etag ?? f.version, f.size, f.modified];
 
 /**
  * The index for a Worker's env, or null without a SEARCH binding. Events are
- * logged to the vault note INDEX_LOG_PATH (index-log.js), labelled `source`.
+ * logged to the vault note INDEX_LOG_PATH (index-log.js), labelled `source`,
+ * unless the variable INDEX_LOG is "false" (unset or anything else: on).
  */
+export const indexLogOn = (env) => !/^(false|off|no|0)$/i.test(String(env.INDEX_LOG ?? "").trim());
+
 export function searchIndexFromEnv(env, source) {
   if (!env.SEARCH || typeof env.SEARCH.prepare !== "function") return null;
-  const log = env.VAULT && typeof env.VAULT.put === "function" ? new IndexLog(env.VAULT, source) : null;
+  const log = indexLogOn(env) && env.VAULT && typeof env.VAULT.put === "function" ? new IndexLog(env.VAULT, source) : null;
   return new SearchIndex(env.SEARCH, log);
 }
 

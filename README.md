@@ -70,6 +70,8 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
 - Logging never fails a write; if it can't write, it only prints to the console.
 - Cost: each event is one R2 read and one write (an hourly cron run with nothing to do logs
   one line).
+- Turn it off by setting the variable `INDEX_LOG=false` on a Worker (unset means on). Each of the
+  three Workers reads its own, so set it on all three to stop logging entirely.
 
 
 Every file that isn't a Markdown note (PDF, image, audio, Word, anything) gets a companion
@@ -170,6 +172,7 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
 | `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
+| `INDEX_LOG` | on | `false` stops logging index events to `Agents/Index logs.md` (set it on each Worker) |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) are in
 `wrangler.toml`. The hourly cron trigger (`0 * * * *`) is in `wrangler.sync.toml`; the
@@ -265,9 +268,9 @@ Variables (set in the dashboard; deploys keep them):
 
 | Worker | Variables |
 |---|---|
-| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional); `LINK_SECRET` (optional secret for upload links) |
-| `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
-| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
+| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional); `INDEX_LOG` (optional, `false` = off); `LINK_SECRET` (optional secret for upload links) |
+| `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app), `INDEX_LOG` (optional, `false` = off) |
+| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional), `INDEX_LOG` (optional, `false` = off) |
 
 Search index rebuild on demand, one 200-file batch per call, in every Worker: the
 `reindex_search` MCP tool, `POST /sync/reindex` (the plugin's "Rebuild server search
