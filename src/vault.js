@@ -10,8 +10,9 @@
 // - `_remotely-save-metadata-on-remote.*` belongs to the plugin: hidden.
 import { UserError } from "./errors.js";
 import { contentType } from "./content-types.js";
-import { isTextFile } from "./search-index.js";
+import { isTextFile, listVisible } from "./search-index.js";
 import { INDEX_LOG_PATH } from "./index-log.js";
+import { LINKING_FILE, linkTerms, makeResolver, rewriteFile } from "./links.js";
 
 export { contentType };
 
@@ -42,6 +43,11 @@ function visiblePath(input) {
 export const folderPrefix = (input) => (input == null || input.trim() === "" || input.trim() === "/" ? "" : `${visiblePath(input)}/`);
 
 const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOString(), version: o.etag });
+
+// Link updates after a move: notes rewritten per move at most (the rest are
+// reported), and notes read from R2 to look for links when there is no index.
+const MAX_LINK_UPDATES = 100; // each is ~6 subrequests (read, backup, write, index, index log); a Worker gets 1,000
+const MAX_LINK_SCAN = 300;
 
 const bytes = (s) => (typeof s === "string" ? new TextEncoder().encode(s).length : s.byteLength);
 
@@ -154,6 +160,7 @@ export class Vault {
       const before = await current.text();
       const { text: after, detail } = fn(before);
       if (dryRun) return { dry_run: true, path, size_before: current.size, size_after: bytes(after), ...detail };
+      if (after === before) return { ...info(current), unchanged: true, ...detail };
       await this.backup(current, before, reason);
       const put = await this.bucket.put(path, after, {
         httpMetadata: current.httpMetadata ?? { contentType: contentType(path) },
@@ -192,14 +199,34 @@ export class Vault {
     );
   }
 
-  async move(fromInput, toInput, dryRun = false) {
+  /**
+   * Moves or renames a file. With `updateLinks` (the default), links to it in
+   * other notes and canvases are rewritten to the new path, in the style they
+   * were written in, as Obsidian does; and the moved note's own relative
+   * Markdown links are re-aimed from its new folder.
+   */
+  async move(fromInput, toInput, dryRun = false, { updateLinks = true } = {}) {
     const from = visiblePath(fromInput);
     const to = visiblePath(toInput);
     if (from === to) throw new UserError("INVALID_ARGUMENTS: from and to are the same");
     const src = await this.bucket.get(from);
     if (!src) throw new UserError(`NOT_FOUND: '${from}' does not exist`);
     if (await this.bucket.head(to)) throw new UserError(`EXISTS: '${to}' already exists`);
-    if (dryRun) return { dry_run: true, from, to, size: src.size };
+    const plan = updateLinks ? await this.linkPlan(from, to) : null;
+    if (dryRun) {
+      const out = { dry_run: true, from, to, size: src.size };
+      if (plan) {
+        const would = [];
+        for (const p of plan.candidates) {
+          const o = await this.bucket.get(p);
+          const r = o ? rewriteFile(p, await o.text(), plan.opts(p)) : { count: 0 };
+          if (r.count) would.push({ path: p, links: r.count });
+        }
+        out.links_to_update = would;
+        Object.assign(out, plan.note);
+      }
+      return out;
+    }
     const body = await src.arrayBuffer();
     const put = await this.bucket.put(to, body, { httpMetadata: src.httpMetadata, customMetadata: this.meta(src.customMetadata?.ctime) });
     await this.backup(src, body, "move");
@@ -208,7 +235,64 @@ export class Vault {
       await ix.remove(from);
       await ix.upsert(info(put), isTextFile(to) ? new TextDecoder().decode(body) : null);
     });
-    return { ...info(put), from };
+    let result = { ...info(put), from };
+    if (!plan) return result;
+
+    const updated = [];
+    const failed = [];
+    const rewriteOne = async (p, opts) => {
+      try {
+        let links = 0;
+        const r = await this.modify(p, "links", (text) => {
+          const out = rewriteFile(p, text, opts);
+          links = out.count;
+          return { text: out.text };
+        });
+        if (!r.unchanged) {
+          updated.push({ path: p, links });
+          if (p === to) result = { ...result, size: r.size, modified: r.modified, version: r.version };
+        }
+      } catch (e) {
+        failed.push({ path: p, error: e?.message ?? String(e) });
+      }
+    };
+    if (LINKING_FILE.test(to)) await rewriteOne(to, plan.opts(to, from));
+    const todo = plan.candidates.slice(0, MAX_LINK_UPDATES);
+    for (let i = 0; i < todo.length; i += 5) await Promise.all(todo.slice(i, i + 5).map((p) => rewriteOne(p, plan.opts(p))));
+    result.links_updated = updated;
+    if (failed.length) result.links_failed = failed;
+    if (plan.candidates.length > todo.length) result.links_not_checked = plan.candidates.slice(todo.length);
+    return { ...result, ...plan.note };
+  }
+
+  /**
+   * What a move needs for link updates: the notes that may link to `from`
+   * (from the search index when it covers the vault, else the most recently
+   * changed notes) and resolvers over the vault before and after.
+   */
+  async linkPlan(from, to) {
+    const files = (await listVisible(this.bucket)).map(info);
+    const paths = files.map((f) => f.path);
+    const before = makeResolver(paths);
+    const after = makeResolver([...paths.filter((p) => p !== from), to]);
+    const opts = (notePath, oldPath = notePath) => ({ notePath, oldPath, from, to, before, after });
+    let candidates;
+    const note = {};
+    const status = this.index ? await this.index.status().catch(() => null) : null;
+    if (status?.built) {
+      const known = new Set(paths);
+      candidates = (await this.index.pathsMentioning(linkTerms(from))).filter((p) => p !== from && p !== INDEX_LOG_PATH && known.has(p));
+    } else {
+      const linking = files.filter((f) => LINKING_FILE.test(f.path) && f.path !== from && f.path !== INDEX_LOG_PATH);
+      candidates = linking
+        .sort((a, b) => b.modified.localeCompare(a.modified))
+        .slice(0, MAX_LINK_SCAN)
+        .map((f) => f.path);
+      if (linking.length > MAX_LINK_SCAN) {
+        note.links_note = `No search index yet: only the ${MAX_LINK_SCAN} most recently changed of ${linking.length} notes were checked for links`;
+      }
+    }
+    return { candidates: candidates.sort(), opts, note };
   }
 
   async delete(input, version, dryRun = false) {

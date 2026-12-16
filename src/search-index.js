@@ -304,6 +304,34 @@ export class SearchIndex {
       return out;
     });
   }
+
+  /**
+   * Paths of indexed .md and .canvas files whose text contains any of `terms`
+   * (case-insensitive), for finding the notes that may link to a renamed file.
+   */
+  async pathsMentioning(terms) {
+    const out = new Set();
+    const kinds = "(f.path LIKE '%.md' OR f.path LIKE '%.canvas')";
+    const long = terms.filter((t) => [...t].length >= 3);
+    const short = terms.filter((t) => t && [...t].length < 3);
+    if (long.length) {
+      const match = `content : (${long.map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ")})`;
+      const { results } = await this.db
+        .prepare(`SELECT f.path FROM files_fts JOIN files f ON f.id = files_fts.rowid WHERE files_fts MATCH ? AND ${kinds}`)
+        .bind(match)
+        .all();
+      for (const r of results) out.add(r.path);
+    }
+    for (const t of short) {
+      const like = `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const { results } = await this.db
+        .prepare(`SELECT f.path FROM files_fts JOIN files f ON f.id = files_fts.rowid WHERE files_fts.content LIKE ? ESCAPE '\\' AND ${kinds}`)
+        .bind(like)
+        .all();
+      for (const r of results) out.add(r.path);
+    }
+    return [...out];
+  }
 }
 
 export function parseQuery(query) {

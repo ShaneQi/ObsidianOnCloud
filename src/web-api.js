@@ -8,11 +8,15 @@
 // On top of that:
 //
 //   GET  /web/search?q=Q[&folder=F][&limit=N]   search_notes (D1 index or scan)
-//   POST /web/move   {"from": P, "to": Q}        move_note (links not updated)
+//   POST /web/move   {"from": P, "to": Q[, "updateLinks": false]}
+//                                               move_note (updates links to it)
 //   GET  /web/versions?path=P                   list_note_versions
 //   GET  /web/version?path=P&id=ID              read_note_version
 //   POST /web/reindex                           one search index rebuild batch
+//   GET  /web/notes-meta[?after=ID]             front matter, tags and links of every
+//                                               note, a page at a time (Bases views)
 import { UserError } from "./errors.js";
+import { notesMetaPage } from "./note-meta.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
 import { Vault } from "./vault.js";
@@ -41,7 +45,12 @@ export async function handleWebApi(request, bucket, index = null, now = () => ne
         if (typeof body?.from !== "string" || typeof body?.to !== "string") {
           throw new UserError("INVALID_ARGUMENTS: send {\"from\": path, \"to\": path}");
         }
-        return json(await vault.move(body.from, body.to));
+        return json(await vault.move(body.from, body.to, false, { updateLinks: body.updateLinks !== false }));
+      }
+      case "/web/notes-meta": {
+        if (request.method !== "GET") return notAllowed("GET");
+        const page = await notesMetaPage(index, Math.max(Number(q("after")) || 0, 0));
+        return json(page, page.error ? 409 : 200);
       }
       case "/web/versions":
         if (request.method !== "GET") return notAllowed("GET");

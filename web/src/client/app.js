@@ -18,6 +18,8 @@ import { tags as t } from "@lezer/highlight";
 import DOMPurify from "dompurify";
 import { escapeHtml, makeResolver, renderMarkdown, toggleTask } from "./markdown.js";
 import { merge2, merge3 } from "./merge.js";
+import { renderCanvas } from "./canvas.js";
+import { buildRows, evaluateBase, renderBaseView } from "./bases.js";
 
 const $ = (id) => document.getElementById(id);
 const TEXT = /\.(md|txt|canvas|json|css|csv|js|ts|ya?ml|html?|xml|svg|base)$/i;
@@ -42,6 +44,9 @@ const state = {
   collapsed: new Set(JSON.parse(localStorage.getItem("collapsed") || "[]")),
   signedOut: false,
   attachmentFolder: "/", // from /api/config (ATTACHMENT_FOLDER), Obsidian's setting
+  notesMeta: null, // { at, notes, error } from /api/notes-meta, for Bases views
+  baseView: new Map(), // .base path -> index of the view shown
+  canvasZoom: null, // null: fit to width
   maxUploadBytes: 50_000_000,
 };
 
@@ -430,18 +435,103 @@ function schedulePreview(ms = 250) {
   previewTimer = setTimeout(renderPreview, ms);
 }
 
+const SANITIZE = { ADD_ATTR: ["target", "data-path", "data-create", "data-heading", "data-tag", "data-task", "data-callout"], ADD_TAGS: ["iframe"] };
+const markdownCtx = (path) => ({ resolve: state.resolve, fileUrl, linkHref, currentPath: path });
+
 function renderPreview() {
   const o = state.open;
   if (!o || o.kind !== "text") return;
+  if (/\.canvas$/i.test(o.path)) return renderCanvasPreview(o);
+  if (/\.base$/i.test(o.path)) return renderBasePreview(o);
   if (!/\.md$/i.test(o.path)) {
     $("preview").innerHTML = `<pre class="plain">${escapeHtml(docText())}</pre>`;
     return;
   }
   const scroll = $("preview").scrollTop;
-  const { html } = renderMarkdown(docText(), { resolve: state.resolve, fileUrl, linkHref, currentPath: o.path });
-  $("preview").innerHTML =
-    `<h1 class="note-title">${escapeHtml(noteTitle(o.path))}</h1>` +
-    DOMPurify.sanitize(html, { ADD_ATTR: ["target", "data-path", "data-create", "data-heading", "data-tag", "data-task", "data-callout"], ADD_TAGS: ["iframe"] });
+  const { html } = renderMarkdown(docText(), markdownCtx(o.path));
+  $("preview").innerHTML = `<h1 class="note-title">${escapeHtml(noteTitle(o.path))}</h1>` + DOMPurify.sanitize(html, SANITIZE);
+  $("preview").scrollTop = scroll;
+}
+
+// A canvas: cards and connections, read-only; the JSON is edited in Edit view.
+function renderCanvasPreview(o) {
+  const html = renderCanvas(docText(), {
+    escapeHtml,
+    resolve: state.resolve,
+    fileUrl,
+    linkHref,
+    // Text cards are Markdown; their checkboxes aren't tied to lines of this file, so they can't be ticked.
+    renderText: (md) => renderMarkdown(md, markdownCtx(o.path)).html.replace(/ data-task="\d+"/g, " disabled"),
+  });
+  const scroll = [$("preview").scrollTop, $("preview").querySelector(".canvas-scroll")?.scrollLeft ?? 0, $("preview").querySelector(".canvas-scroll")?.scrollTop ?? 0];
+  $("preview").innerHTML = `<h1 class="note-title">${escapeHtml(basename(o.path).replace(/\.canvas$/i, ""))}</h1>` + DOMPurify.sanitize(html, SANITIZE);
+  applyCanvasZoom();
+  const sc = $("preview").querySelector(".canvas-scroll");
+  $("preview").scrollTop = scroll[0];
+  if (sc) [sc.scrollLeft, sc.scrollTop] = [scroll[1], scroll[2]];
+}
+
+function applyCanvasZoom() {
+  const board = $("preview").querySelector(".canvas-board");
+  const sc = $("preview").querySelector(".canvas-scroll");
+  if (!board || !sc) return;
+  const fit = Math.min(1, (sc.clientWidth - 2) / Number(board.dataset.w || 1));
+  board.style.zoom = String(state.canvasZoom ?? Math.max(fit, 0.1));
+}
+
+function zoomCanvas(step) {
+  const board = $("preview").querySelector(".canvas-board");
+  if (!board) return;
+  const now = Number(board.style.zoom || 1);
+  state.canvasZoom = step === 0 ? null : Math.min(3, Math.max(0.1, now * (step > 0 ? 1.25 : 0.8)));
+  applyCanvasZoom();
+}
+
+// A base: its views over every file in the vault. Notes' properties, tags and
+// links come from /api/notes-meta (read from the search index), fetched when a
+// base opens and cached for a minute.
+let baseLoading = null;
+async function loadNotesMeta(force = false) {
+  if (!force && state.notesMeta && Date.now() - state.notesMeta.at < 60_000) return state.notesMeta;
+  if (baseLoading) return baseLoading;
+  baseLoading = (async () => {
+    const notes = [];
+    let after = 0;
+    try {
+      do {
+        const page = await api("GET", "/api/notes-meta", { params: { after } });
+        notes.push(...page.notes);
+        after = page.next;
+      } while (after != null);
+      state.notesMeta = { at: Date.now(), notes, error: null };
+    } catch (e) {
+      state.notesMeta = { at: Date.now(), notes: [], error: e.message };
+    }
+    baseLoading = null;
+    return state.notesMeta;
+  })();
+  return baseLoading;
+}
+
+function renderBasePreview(o) {
+  const title = `<h1 class="note-title">${escapeHtml(basename(o.path).replace(/\.base$/i, ""))}</h1>`;
+  if (!state.notesMeta || Date.now() - state.notesMeta.at >= 60_000) {
+    if (!state.notesMeta) $("preview").innerHTML = `${title}<p class="muted">Loading the vault's notes…</p>`;
+    loadNotesMeta().then(() => state.open === o && renderBasePreview(o));
+    if (!state.notesMeta) return;
+  }
+  const meta = state.notesMeta;
+  const scroll = $("preview").scrollTop;
+  const rows = buildRows(state.files, meta.notes);
+  let html;
+  try {
+    const result = evaluateBase(docText(), rows, { basePath: o.path, resolve: state.resolve });
+    if (meta.error) result.errors.unshift(`Note properties couldn't be loaded, so only file properties work: ${meta.error}`);
+    html = renderBaseView(result, state.baseView.get(o.path) ?? 0, { escapeHtml, resolve: state.resolve, linkHref, fileUrl });
+  } catch (e) {
+    html = `<p class="muted">This base can't be shown: ${escapeHtml(e.message)}</p>`;
+  }
+  $("preview").innerHTML = title + DOMPurify.sanitize(html, SANITIZE);
   $("preview").scrollTop = scroll;
 }
 
@@ -619,12 +709,21 @@ async function renameOpen() {
   if (/\.md$/i.test(o.path) && !/\.[a-z0-9]+$/i.test(to)) to += ".md";
   try {
     await flush();
-    await api("POST", "/api/move", { body: JSON.stringify({ from: o.path, to }), headers: { "Content-Type": "application/json" } });
+    const r = await api("POST", "/api/move", { body: JSON.stringify({ from: o.path, to }), headers: { "Content-Type": "application/json" } });
     clearDraft(o.path);
     state.open = null;
     await loadManifest();
     location.hash = linkHref(to);
-    toast("Moved. Links to the old name were not updated.");
+    const n = r?.links_updated?.filter((u) => u.path !== to).length ?? 0;
+    const failed = r?.links_failed?.length ?? 0;
+    const unchecked = r?.links_not_checked?.length ?? 0;
+    toast(
+      `Moved${n ? `, and updated links in ${n} file${n === 1 ? "" : "s"}` : ""}.` +
+        (failed ? ` Couldn't update ${failed} file(s): ${r.links_failed.map((f) => f.path).join(", ")}.` : "") +
+        (unchecked ? ` ${unchecked} more file(s) weren't checked; rename again to finish.` : "") +
+        (r?.links_note ? ` ${r.links_note}.` : ""),
+      n || failed || unchecked ? 6000 : 3500,
+    );
   } catch (e) {
     showError(e, "Couldn't move");
   }
@@ -1023,8 +1122,15 @@ $("version-restore").addEventListener("click", restoreVersion);
 
 // Links, tags and checkboxes in the preview.
 $("preview").addEventListener("click", (e) => {
+  const zoom = e.target.closest("[data-zoom]");
+  if (zoom) return zoomCanvas(Number(zoom.dataset.zoom));
+  const tab = e.target.closest("[data-base-view]");
+  if (tab && state.open) {
+    state.baseView.set(state.open.path, Number(tab.dataset.baseView));
+    return renderPreview();
+  }
   const box = e.target.closest("input[data-task]");
-  if (box) {
+  if (box && /\.md$/i.test(state.open?.path ?? "")) {
     const next = toggleTask(docText(), Number(box.dataset.task));
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next } });
     renderPreview();
