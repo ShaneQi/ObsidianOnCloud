@@ -25,6 +25,24 @@ MCP tools:
   up to 25 MB from base64), `create_upload_link` (a one-time link for uploading one file up
   to 50 MB over plain HTTP, see below)
 
+### Links on rename
+
+`move_note` (and Rename in the web editor) updates links to the moved file, as Obsidian
+does ([`src/links.js`](src/links.js)): `[[wikilinks]]`, `![[embeds]]` and Markdown links
+`[text](path.md)` in notes (front matter included, code blocks skipped), and file cards and
+text cards in `.canvas` files. Each link keeps its style: a link by name stays a name (or
+becomes a path if the new name is shared by another file), a path stays a path, a relative
+link stays relative, and `#heading`, `^block` and `|alias` are kept. The moved note's own
+relative Markdown links are re-aimed from its new folder. Links are resolved the same way
+the web editor's preview resolves them.
+
+The notes to check come from the search index (notes whose text contains the file's name);
+before the index is built, the 300 most recently changed notes are read instead. Each
+changed note is written like any other edit (conditional put, old text in `.history/` with
+reason `links`), up to 100 notes per move; the result lists them in `links_updated`, and
+`links_failed` / `links_not_checked` say what's left. `dry_run` lists what would change, and
+`update_links: false` moves the file only.
+
 ### Upload links
 
 `create_upload_link` returns `https://<this server>/upload/<token>`. The token is signed
@@ -126,10 +144,15 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   `replace_in_note` re-read and write conditionally.
 - **Names every device can create.** Obsidian refuses `\ / :` in file names everywhere
   and Windows also `* ? " < > |` and a trailing dot or space, but macOS and iOS allow them
-  on disk, so such a file syncs up from one device and fails on the others. New files
-  (`write_note`, `write_file`, `create_upload_link`) and `move_note` targets with those
-  characters are refused with `BAD_NAME` and a suggested name (`-` instead of each one);
-  existing files can still be edited or moved to a good name.
+  on disk, so such a file syncs up from one device and fails on the others. A new file
+  with such a name is saved under a safe one instead (`-` for each bad character, so
+  `W:EGFR.pdf` becomes `W-EGFR.pdf`): by `write_note`, `write_file`, `create_upload_link`
+  and `move_note` targets (the result has `renamed_from`), and by `PUT /sync/file` with
+  `If-None-Match: *`, which the web editor and older plugins use (it adds " 2", " 3"… if the
+  safe name is taken, and returns the `path` it used). An older plugin then sees its old
+  name gone from the server and downloads the new one. Existing files with bad names can
+  still be edited in place; `list_companion_work` lists them to rename. The plugin (0.1.5+)
+  renames such files on the device before it uploads them.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
   stay on the server; `list_note_versions` and the web editor's History show them.
@@ -293,7 +316,7 @@ index" command) and "Rebuild search index" in the editor's ⋯ menu.
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
 ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
-`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`), `GET /web/versions?path=`,
+`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`, updates links; `"updateLinks": false` to skip), `GET /web/notes-meta?after=` (note properties for Bases views), `GET /web/versions?path=`,
 `GET /web/version?path=&id=` and `POST /web/reindex`, run inside the editor Worker. The root package stays
 dependency-free; the editor's browser libraries live in `web/package.json`.
 
@@ -302,7 +325,7 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 (Also in the MCP `instructions`.)
 
 - Paths are vault-relative with the extension: `Daily/2026-12-14.md`.
-- Keep YAML front matter, `[[wikilinks]]` and `#tags`; `move_note` doesn't update links.
+- Keep YAML front matter, `[[wikilinks]]` and `#tags`; `move_note` updates links to the moved file.
 - `search_notes`: every word of the query must appear in the path or text (substring,
   case-insensitive; `"quoted phrase"` for exact text); words of 3+ characters use the
   index and rank results by relevance, shorter words are checked with `LIKE`.
