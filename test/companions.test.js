@@ -73,16 +73,16 @@ test("findWork: every case", () => {
   ];
   const w = findWork(files, companions);
   assert.deepEqual(w.map((i) => [i.type, i.note]), [
-    ["move", "old name.pdf.md"],
     ["move", "Scan.md"],
+    ["move", "old name.pdf.md"],
     ["name_taken", "taken.docx.md"],
     ["stale", "back.jpg.md"],
     ["stale", "stale.pdf.md"],
     ["new", "new.png.md"],
     ["orphan", "gone.pdf.md"],
   ]);
-  assert.deepEqual(w[0], { type: "move", note: "old name.pdf.md", to: "New folder/renamed.pdf.md", file: "New folder/renamed.pdf", etag: "r1", from_file: "old name.pdf", stale: false });
-  assert.deepEqual(w[1], { type: "move", note: "Scan.md", to: "Scan.pdf.md", file: "Scan.pdf", etag: "p1", stale: true });
+  assert.deepEqual(w[1], { type: "move", note: "old name.pdf.md", to: "New folder/renamed.pdf.md", file: "New folder/renamed.pdf", etag: "r1", from_file: "old name.pdf", stale: false });
+  assert.deepEqual(w[0], { type: "move", note: "Scan.md", to: "Scan.pdf.md", file: "Scan.pdf", etag: "p1", stale: true });
   assert.equal(w[3].reason, "the file is back; clear orphan");
   assert.equal(w[4].note_etag, "s1");
 });
