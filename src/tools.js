@@ -1,7 +1,9 @@
 // The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
 // result formatting. Vault logic lives in vault.js.
 import { UserError } from "./errors.js";
-import { Vault } from "./vault.js";
+import { linkSecret, signUploadToken } from "./upload-links.js";
+import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
+import { Vault, normalizePath } from "./vault.js";
 
 // ---------- argument schemas and checks ----------
 
@@ -27,9 +29,6 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 const MAX_IMAGE_BYTES = 5_000_000; // larger images come back as a file instead
 
 export function decodeBase64(input) {
-  if (/^sha256:[0-9a-f]{64}:\//i.test(input)) {
-    throw new UserError("UNFILLED_REFERENCE: base64Content holds a file reference that the app did not fill in, so nothing was written. Send the file's base64 instead.");
-  }
   const b64 = input.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) throw new UserError("INVALID_ARGUMENTS: base64Content is not valid base64");
   let bin;
@@ -174,12 +173,6 @@ export const TOOLS = [
     }),
 
   tool("write_file", "Create or replace any file",
-    // The first sentence offers file references in the same words the Claude
-    // app's Google Drive connector uses; the app may then fill in a file's
-    // bytes itself instead of the model typing out base64. A reference that
-    // arrives here unfilled is refused below.
-    "FILE REFERENCES: to upload a file you can read here, don't type its base64; set base64Content to a file reference, " +
-    "sha256:<64 lowercase hex>:<its absolute path, with / between folders>. The app fills in the file's content when the call runs. " +
     `Create a file of any type (image, PDF, audio, anything) from base64 content, at most ${MAX_FILE_BYTES / 1_000_000} MB, or replace one: ` +
     "replacing needs the `version` from read_file. Use write_note for Markdown text. The previous file is kept and can be restored.",
     { path, base64Content: str(`The file's bytes, base64 encoded (at most ${MAX_FILE_BYTES / 1_000_000} MB decoded)`, { maxLength: MAX_BASE64 }), version: opt(version), dry_run: dryRun },
@@ -187,6 +180,39 @@ export const TOOLS = [
     async ({ args, vault }) => {
       const r = await vault.write(args.path, decodeBase64(args.base64Content), args.version, args.dry_run);
       return { summary: r.dry_run ? `Would ${r.action} ${r.path} (${r.size_after} bytes)` : `${r.action === "created" ? "Created" : "Replaced"} ${r.path} (${r.size} bytes)`, data: r };
+    }),
+
+  tool("create_upload_link", "Make an upload link",
+    "Make a one-time link for uploading a file into the vault over plain HTTP, so its bytes never pass through the conversation. " +
+    "With a shell, upload it yourself with the returned curl command; otherwise give the user the link: it opens an upload page in the browser. " +
+    `The link writes only this path, once, up to ${MAX_UPLOAD_BYTES / 1_000_000} MB, until it expires. ` +
+    "To replace an existing file, pass its `version` from read_file; without one, the path must not exist yet.",
+    {
+      path,
+      version: opt(str("The current `version` of the file to replace; omit to create a new file", { maxLength: 128 })),
+      expires_minutes: opt({ type: "integer", minimum: 1, maximum: 60, description: "How long the link works (default 15)" }),
+    },
+    OVERWRITE,
+    async ({ args, vault, settings }) => {
+      const current = await vault.stat(args.path);
+      const p = normalizePath(args.path);
+      if (current && !args.version) throw new UserError(`EXISTS: '${current.path}' already exists. Pass its version to replace it.`);
+      if (!current && args.version) throw new UserError(`NOT_FOUND: '${p}' does not exist`);
+      if (current && args.version !== current.version) throw new UserError(`CHANGED: '${current.path}' changed since version ${args.version}. Read it again.`);
+      const minutes = args.expires_minutes ?? 15;
+      const expiresAt = new Date(Date.now() + minutes * 60_000);
+      const target = current?.path ?? p;
+      const token = await signUploadToken(await linkSecret({ LINK_SECRET: settings.linkSecret, VAULT: vault.bucket }), { path: target, version: current?.version ?? null, expiresAt });
+      const url = `${settings.origin}${UPLOAD_PREFIX}${token}`;
+      const data = {
+        path: target,
+        action: current ? "replace" : "create",
+        url,
+        curl: `curl --fail-with-body -T <file> '${url}'`,
+        expires: expiresAt.toISOString(),
+        max_bytes: MAX_UPLOAD_BYTES,
+      };
+      return { summary: `Upload link for ${target}, valid for ${minutes} minute(s), one use`, data };
     }),
 
   tool("append_note", "Append to a note",
@@ -286,7 +312,7 @@ export async function runTool(t, rawArgs, settings, stores) {
     if (t.write && !settings.allowWrites && !args.dry_run) {
       throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
     }
-    const { summary, data, blocks = [] } = await t.run({ args, vault: new Vault(stores.bucket, undefined, stores.index) });
+    const { summary, data, blocks = [] } = await t.run({ args, settings, vault: new Vault(stores.bucket, undefined, stores.index) });
     addUrls(data, settings.vaultName);
     console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
     return {

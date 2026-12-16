@@ -206,10 +206,40 @@ test("write_file stores bytes from base64 and read_file returns them as an image
   assert.equal(doc.content[2].resource.uri, "obsidian-vault:///docs/b.pdf");
 });
 
-test("write_file refuses bad base64 and file references the app did not fill in", async () => {
+test("write_file refuses bad base64", async () => {
   const { r2, call } = setup();
   assert.match((await call("write_file", { path: "x.bin", base64Content: "not base64!" })).error, /^INVALID_ARGUMENTS/);
-  const ref = `sha256:${"a".repeat(64)}:/mnt/user-data/uploads/photo.jpg`;
-  assert.match((await call("write_file", { path: "x.jpg", base64Content: ref })).error, /^UNFILLED_REFERENCE/);
+  assert.match((await call("write_file", { path: "x.jpg", base64Content: `sha256:${"a".repeat(64)}:/tmp/photo.jpg` })).error, /^INVALID_ARGUMENTS/);
   assert.equal(r2.objects.size, 0);
+});
+
+test("create_upload_link makes a one-time link on this server", async () => {
+  const SECRET = "k".repeat(40);
+  const r2 = new FakeR2();
+  const e = { ...ACCESS_ENV, VAULT: r2, ALLOW_WRITES: "true", LINK_SECRET: SECRET };
+  const call = async (name, args, extra = {}) => {
+    const res = await worker.fetch(new Request("https://vault.example/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), { ...e, ...extra });
+    const r = (await res.json()).result;
+    return { error: r.isError ? r.content[0].text : null, out: r.structuredContent };
+  };
+  assert.match((await call("create_upload_link", { path: ".obsidian/x" })).error, /^HIDDEN_PATH/);
+  const { out } = await call("create_upload_link", { path: "/Docs/a.pdf", expires_minutes: 5 });
+  assert.equal(out.path, "Docs/a.pdf");
+  assert.equal(out.action, "create");
+  assert.match(out.url, /^https:\/\/vault\.example\/upload\/[\w-]+\.[\w-]+$/);
+  assert.match(out.curl, /^curl --fail-with-body -T <file> '/);
+  const put = await worker.fetch(new Request(out.url, { method: "PUT", body: new Uint8Array([9, 9, 9]) }), { VAULT: r2, LINK_SECRET: SECRET });
+  assert.equal(put.status, 201);
+  assert.deepEqual([...r2.objects.get("Docs/a.pdf").bytes], [9, 9, 9]);
+  // Now it exists: a create link is refused, a replace link needs the version.
+  assert.match((await call("create_upload_link", { path: "Docs/a.pdf" })).error, /^EXISTS/);
+  const { out: cur } = await call("read_file", { path: "Docs/a.pdf" });
+  const { out: rep } = await call("create_upload_link", { path: "Docs/a.pdf", version: cur.version });
+  assert.equal(rep.action, "replace");
+  // Writes off: no links either.
+  assert.match((await call("create_upload_link", { path: "b.pdf" }, { ALLOW_WRITES: "false" })).error, /^WRITES_DISABLED/);
 });

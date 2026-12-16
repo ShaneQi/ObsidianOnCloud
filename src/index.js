@@ -1,12 +1,15 @@
 // Worker entry for obsidian-vault-mcp (wrangler.toml): verifies the Cloudflare
 // Access JWT (src/access.js), then serves MCP at POST /mcp. The sync API is
 // the obsidian-vault-sync Worker (src/sync-worker.js) on its own hostname.
-// /, /health and /healthz need no token.
+// /, /health, /healthz and /upload/<token> (one-time upload links, see
+// src/upload-route.js) need no Access token.
 // The reindex_search tool runs one search index batch on demand; the hourly
 // cron that keeps the index in step lives on the sync Worker.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
 import { SearchIndex } from "./search-index.js";
+import { MIN_SECRET_LENGTH, validSecret } from "./upload-links.js";
+import { UPLOAD_PREFIX, handleUploadLink } from "./upload-route.js";
 
 export class ConfigError extends Error {}
 
@@ -21,7 +24,10 @@ export function settingsFrom(env) {
   const writes = (env.ALLOW_WRITES ?? "false").trim().toLowerCase();
   if (writes !== "true" && writes !== "false") throw new ConfigError("ALLOW_WRITES must be true or false");
   const vaultName = (env.OBSIDIAN_VAULT ?? "").trim();
-  return { allowWrites: writes === "true", vaultName: vaultName || null };
+  // Optional: upload links are signed with LINK_SECRET if set, else with a key the Worker makes and keeps in R2.
+  const linkSecret = (env.LINK_SECRET ?? "").trim();
+  if (linkSecret && !validSecret(linkSecret)) throw new ConfigError(`LINK_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
+  return { allowWrites: writes === "true", vaultName: vaultName || null, linkSecret: linkSecret || null };
 }
 
 function serverError(e) {
@@ -38,6 +44,8 @@ export default {
     const { pathname } = new URL(request.url);
     if (pathname === "/health" || pathname === "/healthz") return new Response("ok\n");
     if (pathname === "/") return new Response("Obsidian vault MCP connector. Use /mcp.\n");
+    // One-time upload links: no Access sign-in (Access bypasses this path); the signed token is the permission.
+    if (pathname.startsWith(UPLOAD_PREFIX)) return handleUploadLink(request, env);
     if (pathname !== "/mcp") return new Response("Not found\n", { status: 404 });
 
     const config = accessConfig(env);
@@ -67,6 +75,7 @@ export default {
     if (request.method !== "POST") {
       return new Response("Method not allowed\n", { status: 405, headers: { Allow: "POST" } });
     }
-    return handleMcp(request, settings, { bucket: env.VAULT, index: searchIndex(env) });
+    // Upload links point back at this Worker's own address.
+    return handleMcp(request, { ...settings, origin: new URL(request.url).origin }, { bucket: env.VAULT, index: searchIndex(env) });
   },
 };

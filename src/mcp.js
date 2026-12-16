@@ -9,7 +9,7 @@ export const INSTRUCTIONS =
   "Paths are vault-relative with extensions ('Daily/2026-12-14.md'). Notes use Obsidian Markdown: keep YAML " +
   "front matter, [[wikilinks]] and #tags intact. Read a note before changing it. Prefer append_note and " +
   "replace_in_note over write_note, which replaces the whole note and needs the version from read_note. " +
-  "read_file and write_file handle any other file (images, PDFs). " +
+  "read_file and write_file handle any other file (images, PDFs); for a large upload, create_upload_link gives a one-time URL to send it with curl or a browser. " +
   "Edits reach devices on their next sync, and a device that edited the same note before syncing may keep its " +
   "own copy: tell the user what you changed. Every change keeps the previous text; use list_note_versions and " +
   "restore_note_version to undo. move_note does not update links. Confirm deletions with the user. " +

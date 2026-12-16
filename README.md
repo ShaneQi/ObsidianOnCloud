@@ -21,8 +21,29 @@ MCP tools:
   25 MB: images come back as an MCP image, other files as an embedded resource blob)
 - **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
   `replace_in_note`, `move_note`, `delete_note`, `restore_note_version`, `write_file` (any file
-  up to 25 MB from base64; its description offers Claude-app file references, so the app can
-  fill in the bytes of a file it holds instead of the model typing base64)
+  up to 25 MB from base64), `create_upload_link` (a one-time link for uploading one file up
+  to 50 MB over plain HTTP, see below)
+
+### Upload links
+
+`create_upload_link` returns `https://<this server>/upload/<token>`. The token is signed
+(HMAC-SHA256, [`src/upload-links.js`](src/upload-links.js)) and names one vault path, the
+version it may replace (or none: the path must not exist), and an expiry (15 minutes by
+default, at most 60). This Worker serves `/upload/<token>` without Access sign-in
+([`src/upload-route.js`](src/upload-route.js)) and stores the body with the same sync-API
+write as the plugin, with `If-None-Match: *` or `If-Match`, so each link works once. An agent
+with a shell runs `curl --fail-with-body -T file '<url>'`; a person opens the link and gets an
+upload page. Up to 50 MB.
+
+The signing key is made by the Worker on first use and kept in the bucket at
+`.vault-mcp/upload-link-key` (a dot path: never synced, hidden from every tool). Setting the
+secret `LINK_SECRET` (32+ characters) overrides it; deleting the object rotates it and voids
+every open link.
+
+Setup (once): Zero Trust > Access > Applications, add a self-hosted application for
+`obsidian-vault-mcp.shaneqi.com/upload/*` with one policy whose action is **Bypass** (include:
+Everyone). Access uses the most specific path, so `/mcp` stays behind sign-in; the Worker only
+accepts a valid token on `/upload/`.
 
 ## How it works
 
@@ -194,7 +215,7 @@ Variables (set in the dashboard; deploys keep them):
 
 | Worker | Variables |
 |---|---|
-| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional) |
+| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional); `LINK_SECRET` (optional secret for upload links) |
 | `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
 | `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
 
