@@ -62,7 +62,6 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 | `POST /api/move` | `/web/move` (move_note) |
 | `GET /api/versions?path=`, `/api/version?path=&id=` | `/web/versions`, `/web/version` |
 | `POST /api/reindex` | `/web/reindex` (one search index batch) |
-| `GET/PUT /f/<token>` (no sign-in) | upload link page and upload: `/sync/file` with the token's path and condition |
 | `GET /api/config` | answered here: `{ vault, user, attachmentFolder, maxUploadBytes }` |
 
 ## Security
@@ -74,10 +73,6 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 - Requests that change something must send `X-Requested-With: vault-web`, which
   another site can't send without a CORS preflight that this Worker never answers.
 - Only the sync headers reach the vault API; cookies and the JWT do not.
-- `/f/<token>` is the one path without sign-in (an Access Bypass policy): upload links made by
-  the MCP server's `create_upload_link`. The Worker accepts only a token signed with
-  `LINK_SECRET` that hasn't expired, writes only the path it names, and only once
-  (`If-None-Match: *` or `If-Match`). Its page has its own strict CSP and `no-store`.
 - The page has a strict Content Security Policy (scripts from this origin only).
   Note HTML is sanitized with DOMPurify before it is shown. Raw vault files are
   served with `Content-Security-Policy: sandbox` and `nosniff`, so an SVG or HTML file

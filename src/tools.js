@@ -1,7 +1,8 @@
 // The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
 // result formatting. Vault logic lives in vault.js.
 import { UserError } from "./errors.js";
-import { signUploadToken } from "./upload-links.js";
+import { linkSecret, signUploadToken } from "./upload-links.js";
+import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
 import { Vault, normalizePath } from "./vault.js";
 
 // ---------- argument schemas and checks ----------
@@ -14,7 +15,6 @@ const path = str("Vault path with extension, e.g. 'Projects/Plan.md'", { maxLeng
 const version = str("The `version` from read_note; refused if the note changed since", { maxLength: 128 });
 const dryRun = bool("true: report what would change and write nothing");
 const MAX_FILE_BYTES = 25_000_000; // decoded; the base64 request stays well inside a Worker's 128 MB
-const MAX_UPLOAD_BYTES = 50_000_000; // upload links: the web Worker's limit
 const MAX_BASE64 = Math.ceil(MAX_FILE_BYTES / 3) * 4;
 const content = str(`Full note text (at most ${MAX_CONTENT} characters)`, { maxLength: MAX_CONTENT });
 
@@ -194,9 +194,6 @@ export const TOOLS = [
     },
     OVERWRITE,
     async ({ args, vault, settings }) => {
-      if (!settings.webUrl || !settings.linkSecret) {
-        throw new UserError("NOT_CONFIGURED: upload links need WEB_URL and LINK_SECRET on this server (and LINK_SECRET on the web editor)");
-      }
       const current = await vault.stat(args.path);
       const p = normalizePath(args.path);
       if (current && !args.version) throw new UserError(`EXISTS: '${current.path}' already exists. Pass its version to replace it.`);
@@ -205,8 +202,8 @@ export const TOOLS = [
       const minutes = args.expires_minutes ?? 15;
       const expiresAt = new Date(Date.now() + minutes * 60_000);
       const target = current?.path ?? p;
-      const token = await signUploadToken(settings.linkSecret, { path: target, version: current?.version ?? null, expiresAt });
-      const url = `${settings.webUrl}/f/${token}`;
+      const token = await signUploadToken(await linkSecret({ LINK_SECRET: settings.linkSecret, VAULT: vault.bucket }), { path: target, version: current?.version ?? null, expiresAt });
+      const url = `${settings.origin}${UPLOAD_PREFIX}${token}`;
       const data = {
         path: target,
         action: current ? "replace" : "create",
