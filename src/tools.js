@@ -207,7 +207,8 @@ export const TOOLS = [
       const data = {
         path: target,
         action: current ? "replace" : "create",
-        url,
+        // Not "url": that field holds the obsidian:// link for `path` (addUrls).
+        upload_url: url,
         curl: `curl --fail-with-body -T <file> '${url}'`,
         expires: expiresAt.toISOString(),
         max_bytes: MAX_UPLOAD_BYTES,

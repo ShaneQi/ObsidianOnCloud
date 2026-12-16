@@ -93,7 +93,7 @@ test("without LINK_SECRET the Worker makes its own key once and keeps it hidden"
   assert.ok(key && key.bytes.length >= 40);
   await call("create_upload_link", { path: "two.bin" });
   assert.equal(r2.objects.get(".vault-mcp/upload-link-key").etag, key.etag, "made once");
-  const put = await worker.fetch(new Request(a.url, { method: "PUT", body: "hello" }), e);
+  const put = await worker.fetch(new Request(a.upload_url, { method: "PUT", body: "hello" }), e);
   assert.equal(put.status, 201);
   // Hidden from the tools and from the sync manifest's listing.
   assert.match((await worker.fetch(new Request("https://vault.example/mcp", {
@@ -103,4 +103,17 @@ test("without LINK_SECRET the Worker makes its own key once and keeps it hidden"
   }), e).then((r) => r.json())).result.content[1].text, /one\.bin/);
   const listed = (await call("list_notes", { recursive: true })).files.map((f) => f.path);
   assert.deepEqual(listed, ["one.bin"]);
+});
+
+test("create_upload_link keeps the upload URL apart from the obsidian:// link", async () => {
+  const e = { ...ACCESS_ENV, VAULT: new FakeR2(), ALLOW_WRITES: "true", OBSIDIAN_VAULT: "KB" };
+  const res = await worker.fetch(new Request("https://vault.example/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "create_upload_link", arguments: { path: "a.pdf" } } }),
+  }), e);
+  const out = (await res.json()).result.structuredContent;
+  assert.match(out.upload_url, /^https:\/\/vault\.example\/upload\//);
+  assert.match(out.url, /^obsidian:\/\//);
+  assert.ok(out.curl.includes(out.upload_url));
 });

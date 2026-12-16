@@ -230,9 +230,9 @@ test("create_upload_link makes a one-time link on this server", async () => {
   const { out } = await call("create_upload_link", { path: "/Docs/a.pdf", expires_minutes: 5 });
   assert.equal(out.path, "Docs/a.pdf");
   assert.equal(out.action, "create");
-  assert.match(out.url, /^https:\/\/vault\.example\/upload\/[\w-]+\.[\w-]+$/);
+  assert.match(out.upload_url, /^https:\/\/vault\.example\/upload\/[\w-]+\.[\w-]+$/);
   assert.match(out.curl, /^curl --fail-with-body -T <file> '/);
-  const put = await worker.fetch(new Request(out.url, { method: "PUT", body: new Uint8Array([9, 9, 9]) }), { VAULT: r2, LINK_SECRET: SECRET });
+  const put = await worker.fetch(new Request(out.upload_url, { method: "PUT", body: new Uint8Array([9, 9, 9]) }), { VAULT: r2, LINK_SECRET: SECRET });
   assert.equal(put.status, 201);
   assert.deepEqual([...r2.objects.get("Docs/a.pdf").bytes], [9, 9, 9]);
   // Now it exists: a create link is refused, a replace link needs the version.
