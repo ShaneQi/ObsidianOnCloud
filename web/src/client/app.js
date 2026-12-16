@@ -41,6 +41,8 @@ const state = {
   mode: localStorage.getItem("mode") || (narrow.matches ? "preview" : "split"),
   collapsed: new Set(JSON.parse(localStorage.getItem("collapsed") || "[]")),
   signedOut: false,
+  attachmentFolder: "/", // from /api/config (ATTACHMENT_FOLDER), Obsidian's setting
+  maxUploadBytes: 50_000_000,
 };
 
 // ---------------------------------------------------------------- API
@@ -88,7 +90,7 @@ async function getFile(path) {
   return { etag, text: await res.text() };
 }
 
-/** Conditional write: etag null means "create, must not exist". Returns the new etag. */
+/** Conditional write of text or a Blob: etag null means "create, must not exist". Returns the new etag. */
 async function putFile(path, text, etag) {
   const headers = { "Content-Type": "application/octet-stream", "X-Mtime": String(Date.now() / 1000) };
   if (etag) headers["If-Match"] = `"${etag}"`;
@@ -455,6 +457,7 @@ function setMode(mode) {
 
 function showEmpty() {
   state.open = null;
+  $("act-replace").hidden = true;
   state.dirty = false;
   $("content").classList.add("is-empty");
   $("crumbs").innerHTML = "";
@@ -479,6 +482,7 @@ async function openPath(path, heading = null) {
   const o = { path, etag: null, base: null, kind };
   state.open = o;
   state.dirty = false;
+  $("act-replace").hidden = kind !== "binary";
   renderTree();
 
   if (kind === "binary") {
@@ -752,6 +756,217 @@ function closeDrawer() {
   $("scrim").hidden = true;
 }
 
+// ---------------------------------------------------------------- uploads
+//
+// Files go through the same PUT /api/file as note saves (the sync API): a new
+// file is sent with If-None-Match: *, so an upload never replaces a file it
+// hasn't seen; if the name is taken, "name 1.ext", "name 2.ext"… is tried, as
+// Obsidian does. Replace file sends the open file's etag (If-Match), and the
+// old bytes go to version history.
+
+const splitExt = (name) => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+};
+const joinPath = (folder, name) => (folder ? `${folder}/${name}` : name);
+const pad2 = (n) => String(n).padStart(2, "0");
+
+/** "Pasted image 20261216014500.png", as Obsidian names pasted images. */
+function pastedName(file) {
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+  const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg").replace(/\+.*$/, "");
+  return `Pasted image ${stamp}.${ext}`;
+}
+
+/** Folder for attachments of a note, from Obsidian's "Default location for new attachments" values. */
+function attachmentFolder(notePath) {
+  const setting = (state.attachmentFolder || "/").trim();
+  const here = notePath ? dirname(notePath) : "";
+  if (setting === "/" || setting === "") return "";
+  if (setting === "." || setting === "./") return here;
+  if (setting.startsWith("./")) return joinPath(here, cleanPath(setting.slice(2)));
+  return cleanPath(setting);
+}
+
+/** A file name that is safe in every device's file system. */
+function safeName(name) {
+  const cleaned = name.replace(/[\\/:*?"<>|#^[\]]/g, "-").replace(/^\.+/, "").trim();
+  return cleaned || "file";
+}
+
+/** Uploads one file into `folder` under a free name. Returns its vault path. */
+async function uploadFile(file, folder, name = file.name) {
+  if (file.size > state.maxUploadBytes) throw new Error(`“${name}” is over ${Math.round(state.maxUploadBytes / 1_000_000)} MB`);
+  const [stem, ext] = splitExt(safeName(name));
+  for (let n = 0; n < 100; n++) {
+    const path = joinPath(folder, `${stem}${n ? ` ${n}` : ""}${ext}`);
+    if (state.byPath.has(path)) continue;
+    try {
+      await putFile(path, file, null);
+      return path;
+    } catch (e) {
+      if (e.status !== 412) throw e; // 412: the name was taken meanwhile; try the next one
+    }
+  }
+  throw new Error(`no free name for “${name}” in ${folder || "the vault root"}`);
+}
+
+/** Uploads several files into one folder; returns the paths that made it. */
+async function uploadAll(files, folder, { names } = {}) {
+  const list = [...files];
+  if (!list.length) return [];
+  if (folder.split("/").some((p) => p.startsWith("."))) {
+    toast("Folders starting with a dot aren't synced.");
+    return [];
+  }
+  const done = [];
+  for (const [i, file] of list.entries()) {
+    status(list.length > 1 ? `Uploading ${i + 1} of ${list.length}…` : `Uploading ${file.name || "file"}…`);
+    try {
+      done.push(await uploadFile(file, folder, names?.[i] ?? file.name));
+    } catch (e) {
+      showError(e, "Couldn't upload");
+    }
+  }
+  status("");
+  if (done.length) toast(done.length === 1 ? `Uploaded ${done[0]}.` : `Uploaded ${done.length} files to ${folder || "the vault root"}.`);
+  return done;
+}
+
+/** How a note links to a vault file: its name when that is unique, else its path. */
+function embedFor(path) {
+  const name = basename(path);
+  const unique = state.files.filter((f) => basename(f.path) === name).length <= 1;
+  const target = unique ? name : path;
+  return `![[${/\.md$/i.test(target) ? target.slice(0, -3) : target}]]`;
+}
+
+/** Uploads files next to the open note (per the attachment setting) and embeds them at `pos`. */
+async function attachToNote(files, pos, { pasted = false } = {}) {
+  const o = state.open;
+  if (!o || o.kind !== "text") return;
+  const list = [...files];
+  const names = list.map((f) => (pasted || !f.name || f.name === "image.png" ? pastedName(f) : f.name));
+  const paths = await uploadAll(list, attachmentFolder(o.path), { names });
+  if (!paths.length || state.open !== o) return;
+  const at = Math.min(pos ?? view.state.selection.main.head, view.state.doc.length);
+  // Each embed on its own line, so it never lands inside a heading or a word.
+  const doc = view.state.doc;
+  const before = at > 0 && doc.sliceString(at - 1, at) !== "\n" ? "\n" : "";
+  const after = at < doc.length && doc.sliceString(at, at + 1) !== "\n" ? "\n" : "";
+  const insert = before + paths.map(embedFor).join("\n") + after;
+  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } });
+  renderPreview();
+}
+
+function pickFiles(input) {
+  return new Promise((resolve) => {
+    input.value = "";
+    input.onchange = () => resolve([...input.files]);
+    input.click();
+  });
+}
+
+async function uploadPicked() {
+  const folder = state.open ? dirname(state.open.path) : "";
+  const files = await pickFiles($("upload-input"));
+  if (!files.length) return;
+  const input = prompt(`Upload ${files.length === 1 ? `“${files[0].name}”` : `${files.length} files`} to folder (empty for the vault root):`, folder);
+  if (input == null) return;
+  const paths = await uploadAll(files, cleanPath(input));
+  if (paths.length === 1) location.hash = linkHref(paths[0]);
+}
+
+async function replaceOpen() {
+  const o = state.open;
+  if (!o || o.kind !== "binary") return;
+  const [file] = await pickFiles($("replace-input"));
+  if (!file) return;
+  if (file.size > state.maxUploadBytes) return toast(`“${file.name}” is over ${Math.round(state.maxUploadBytes / 1_000_000)} MB.`);
+  const etag = state.byPath.get(o.path)?.etag;
+  if (!confirm(`Replace “${o.path}” with “${file.name}”? The current file is kept in version history.`)) return;
+  try {
+    status("Uploading…");
+    await putFile(o.path, file, etag);
+    status("");
+    toast("Replaced.");
+    state.open = null;
+    openPath(o.path);
+  } catch (e) {
+    status("");
+    if (e.status === 412) toast("It changed on another device first. Refresh and try again.", 6000), refresh();
+    else showError(e, "Couldn't replace");
+  }
+}
+
+const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+
+/** Folder that a drop on the file tree goes to: the folder row, a file's folder, or the root. */
+function dropFolder(target) {
+  const folder = target.closest("[data-folder]");
+  if (folder) return { el: folder, path: folder.dataset.folder };
+  const file = target.closest("[data-path]");
+  if (file) return { el: file, path: dirname(file.dataset.path) };
+  return { el: $("tree"), path: "" };
+}
+
+let dropEl = null;
+function markDrop(el) {
+  if (dropEl === el) return;
+  dropEl?.classList.remove("drop-target");
+  dropEl = el;
+  el?.classList.add("drop-target");
+}
+
+$("tree").addEventListener("dragover", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  markDrop(dropFolder(e.target).el);
+});
+$("tree").addEventListener("dragleave", (e) => {
+  if (!$("tree").contains(e.relatedTarget)) markDrop(null);
+});
+$("tree").addEventListener("drop", async (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  const { path } = dropFolder(e.target);
+  markDrop(null);
+  const paths = await uploadAll(e.dataTransfer.files, path);
+  if (paths.length === 1 && !state.open) location.hash = linkHref(paths[0]);
+});
+
+// Into an open note: upload as attachments and embed them where they land.
+$("content").addEventListener("dragover", (e) => {
+  if (!hasFiles(e) || state.open?.kind !== "text") return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  markDrop($("content"));
+});
+$("content").addEventListener("dragleave", (e) => {
+  if (!$("content").contains(e.relatedTarget)) markDrop(null);
+});
+$("content").addEventListener("drop", (e) => {
+  if (!hasFiles(e) || state.open?.kind !== "text") return;
+  e.preventDefault();
+  e.stopPropagation();
+  markDrop(null);
+  const pos = $("editor").contains(e.target) ? view.posAtCoords({ x: e.clientX, y: e.clientY }) : null;
+  attachToNote(e.dataTransfer.files, pos);
+}, true);
+// Dropping a file anywhere else must not navigate away from the editor.
+window.addEventListener("dragover", (e) => hasFiles(e) && e.preventDefault());
+window.addEventListener("drop", (e) => hasFiles(e) && (e.preventDefault(), markDrop(null)));
+
+$("editor").addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files ?? [])];
+  if (!files.length || state.open?.kind !== "text") return;
+  e.preventDefault();
+  e.stopPropagation();
+  attachToNote(files, null, { pasted: true });
+}, true);
+
 // ---------------------------------------------------------------- events
 
 $("tree").addEventListener("click", (e) => {
@@ -778,6 +993,7 @@ $("results").addEventListener("click", () => closeDrawer());
 $("tab-files").addEventListener("click", () => showTab("files"));
 $("tab-search").addEventListener("click", () => showTab("search"));
 $("new-note").addEventListener("click", () => newNote());
+$("upload").addEventListener("click", () => uploadPicked());
 $("refresh").addEventListener("click", () => refresh({ quiet: false }));
 $("menu").addEventListener("click", openDrawer);
 $("scrim").addEventListener("click", closeDrawer);
@@ -788,6 +1004,8 @@ $("act-rename").addEventListener("click", () => (closeMore(), renameOpen()));
 $("act-delete").addEventListener("click", () => (closeMore(), deleteOpen()));
 $("act-history").addEventListener("click", () => (closeMore(), showHistory()));
 $("act-reindex").addEventListener("click", () => (closeMore(), reindex()));
+$("act-upload").addEventListener("click", () => (closeMore(), uploadPicked()));
+$("act-replace").addEventListener("click", () => (closeMore(), replaceOpen()));
 $("act-download").addEventListener("click", () => {
   closeMore();
   if (!state.open) return;
@@ -870,6 +1088,8 @@ setInterval(() => document.visibilityState === "visible" && refresh(), POLL_MS);
   setMode(state.mode);
   try {
     const config = await api("GET", "/api/config");
+    if (config.attachmentFolder) state.attachmentFolder = config.attachmentFolder;
+    if (config.maxUploadBytes) state.maxUploadBytes = config.maxUploadBytes;
     if (config.vault) {
       $("vault-name").textContent = config.vault;
       document.title = config.vault;

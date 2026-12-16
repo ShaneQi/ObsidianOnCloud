@@ -16,6 +16,13 @@ edits from devices and Claude instead of overwriting them.
 - Saves automatically about a second after you stop typing (or `Ctrl/Cmd+S`).
 - New note, rename or move, delete, download, version history with restore, and
   Rebuild search index (in the ⋯ menu).
+- Upload any file (images, PDFs, audio, anything): the ⤒ button or Upload files… in the
+  ⋯ menu (asks for the folder), or drop files on a folder in the file list. Dropping or
+  pasting files into an open note uploads them as attachments and embeds them
+  (`![[name.png]]`; pasted images are named `Pasted image 20261216014500.png`, as
+  Obsidian does). An open image or PDF can be swapped with Replace file… (the old one
+  stays in version history). Uploads never replace a file: a taken name becomes
+  `name 1.png`. Up to 50 MB per file.
 - Picks up changes from other devices every 30 seconds and when the tab comes back.
 
 Shortcuts: `Alt+N` new note, `Ctrl/Cmd+O` files, `Ctrl/Cmd+Shift+F` search,
@@ -55,7 +62,7 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 | `POST /api/move` | `/web/move` (move_note) |
 | `GET /api/versions?path=`, `/api/version?path=&id=` | `/web/versions`, `/web/version` |
 | `POST /api/reindex` | `/web/reindex` (one search index batch) |
-| `GET /api/config` | answered here: `{ vault, user }` |
+| `GET /api/config` | answered here: `{ vault, user, attachmentFolder, maxUploadBytes }` |
 
 ## Security
 
@@ -82,7 +89,12 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
    app). Copy that app's **Application Audience (AUD) tag**.
 4. On `obsidian-vault-web`, set the variables `CF_ACCESS_TEAM_DOMAIN` (e.g.
    `young-mouse-0b47.cloudflareaccess.com`), `CF_ACCESS_AUD` (the AUD from step 3) and, optionally,
-   `VAULT_NAME` (shown in the header, e.g. `KB`).
+   `VAULT_NAME` (shown in the header, e.g. `KB`), and optionally `ATTACHMENT_FOLDER`:
+   where dropped and pasted attachments go, with the values of Obsidian's "Default
+   location for new attachments": `/` the vault root (the default, like Obsidian's),
+   `./` next to the note, `./assets` a subfolder next to the note, or a folder such as
+   `Attachments`. Obsidian's own setting lives in `.obsidian/`, which doesn't sync, so
+   set it here to match.
 
 `workers_dev` and preview URLs stay off, so the custom domain behind Access is the only
 way in. Variables live in the dashboard and `keep_bindings` keeps them across deploys.
