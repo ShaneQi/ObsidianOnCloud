@@ -7,7 +7,7 @@ and one codebase deploys three Workers that read and write it, all behind Cloudf
 |---|---|---|
 | `obsidian-vault-mcp` | obsidian-vault-mcp.shaneqi.com | An MCP server for Claude (`/mcp`); follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline) |
 | `obsidian-vault-sync` | obsidian-vault-sync.shaneqi.com | The sync API (`/sync/*`) for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin on each device, plus the hourly search index cron |
-| `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault ([web/README.md](web/README.md)) |
+| `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault, with file uploads ([web/README.md](web/README.md)) |
 
 All three write through the same code: etag checks (no blind overwrites), a copy of the
 old version in `.history/`, and an immediate update of the D1 search index.
@@ -86,6 +86,9 @@ use it. The server finds the work and an agent does it:
   table in D1 ([`src/companions.js`](src/companions.js)). Writes through the Workers update it at
   once; the sync Worker's hourly cron catches everything else (Finder, other sync tools). The
   work list is computed only when the tool is called, so the cron's CPU time barely changes.
+- The file side of the list is a **live listing of the bucket** (path + etag, no file is read),
+  so a file uploaded a second ago shows up whether or not the index has caught it. Only the
+  note side (companion front matter) comes from D1.
 - `list_companion_work` compares every file's etag with its companion and returns, in the
   order to do them: **move** (a companion at the wrong path: its file was renamed or moved,
   found by the same etag, or it was named before this rule), **name_taken** (a regular note
@@ -93,9 +96,10 @@ use it. The server finds the work and an agent does it:
   orphan), **new** (no companion) and **orphan** (the file is gone and the note isn't marked
   yet). It returns the text of the vault note `Agents/Companion rules.md` (or `COMPANION_RULES`) with
   the list, so any agent that calls it gets the rules too; change the rules by editing that note.
-- A scheduled Claude task (nightly) calls the tool and works through the list with
-  `read_file`, `write_note`, `move_note` and `replace_in_note`. Its own writes drop out of the
-  list at once, so it pages by calling again.
+- A scheduled Claude task ("Nightly companion notes", 09:17 UTC, at most 100 items a run)
+  calls the tool and works through the list with `read_file`, `write_note`, `move_note` and
+  `replace_in_note`. Its own writes drop out of the list at once, so it pages by calling again.
+  The rules note tells it to append a summary of every run to `Agents/Companion logs.md`.
 
 ## How it works
 
@@ -135,7 +139,9 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   failed index update reach search within the hour. A run
   reads at most 200 changed files; a bigger backlog (the first build) continues on the
   next runs, and until one run has covered every file, search falls back to scanning
-  the 200 most recent notes in R2. A failed index update never fails a write.
+  the 200 most recent notes in R2. A failed index update never fails a write; if it
+  failed because a table is missing (a deploy added one and nothing has created it yet),
+  the Worker creates the schema and tries once more.
 - **Reindex now:** call the `reindex_search` tool. Each call runs one 200-file batch and
   answers `indexed`, `removed`, `pending` and `done`; Claude repeats it until `done`, so a
   full rebuild takes minutes instead of hours of cron runs, and every call stays inside

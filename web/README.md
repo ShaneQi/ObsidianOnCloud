@@ -127,5 +127,5 @@ Dependencies are browser-only and bundled at build time: CodeMirror 6 (editor),
 marked (Markdown), DOMPurify (sanitizing), node-diff3 (merge, as in the plugin).
 The Worker code adds none, and the repo's root package stays dependency-free.
 
-Not done yet: uploading images or attachments, updating links when a note is renamed,
+Not done yet: updating links when a note is renamed,
 `.canvas` and Bases views (they open as text).
