@@ -78,9 +78,26 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 | `GET /api/notes-meta?after=` | `/web/notes-meta` (front matter, tags and links of every note, 100 a page, for Bases) |
 | `GET /api/config` | answered here: `{ vault, user, attachmentFolder, maxUploadBytes }` |
 
+## Open-in-Obsidian links (`/open`)
+
+`GET /open?vault=KB&file=Daily/Today.md` is a small page that sends the browser on to
+`obsidian://open?vault=KB&file=Daily/Today.md`, so the note opens in the Obsidian app,
+with an "Open in Obsidian" button and an "Open in the web editor instead" link as
+fallbacks. Chat apps such as Claude only make https links tappable, so the MCP server
+returns these links in its `url` fields when its `WEB_URL` variable is set.
+
+It is the one page here without a sign-in: it reads nothing from the vault and shows
+only the vault name and path that its own URL already holds, and it is a page in the
+browser that opens an app on that device, which can only open notes that are already
+there. The Worker serves it without checking the Access JWT. For a tap to open Obsidian
+at once, without an Access sign-in first (the Claude app's in-app browser doesn't keep
+the Access cookie), add a second Access application for the path
+`obsidian-vault-web.shaneqi.com/open` with a single **Bypass** policy (Include:
+Everyone). Without it, the link still works after the Access sign-in.
+
 ## Security
 
-- Cloudflare Access in front, and the Worker verifies the Access JWT itself
+- Cloudflare Access in front (except `/open`, see above), and the Worker verifies the Access JWT itself
   (the shared [`../src/access.js`](../src/access.js)), so a
   request that skips Access is refused. Only a person's sign-in is accepted, not a
   service token. `run_worker_first` puts the static files behind the same check.
@@ -129,7 +146,7 @@ npx wrangler dev  # local R2 and D1
 Layout:
 
 ```
-web/src/index.js           Worker: Access check, /api/* -> ../src/web-api.js, static assets
+web/src/index.js           Worker: Access check, /open page, /api/* -> ../src/web-api.js, static assets
 web/src/client/app.js      the editor page: tree, editor, saving and merging, search, history
 web/src/client/markdown.js Obsidian-flavoured Markdown rendering and link resolution
 web/src/client/merge.js    3-way line merge (copy of ObsidianVaultSync src/merge.ts)

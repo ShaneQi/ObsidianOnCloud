@@ -30,7 +30,7 @@ crons = []
 enabled = false
 
 # Variables are managed in the Cloudflare dashboard, not here:
-# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ALLOW_WRITES, OBSIDIAN_VAULT.
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ALLOW_WRITES, OBSIDIAN_VAULT, WEB_URL.
 # keep_bindings keeps them across deploys, so a deploy only replaces the code.
 [unsafe.metadata]
 keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]

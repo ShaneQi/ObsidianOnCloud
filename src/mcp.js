@@ -16,8 +16,7 @@ export const INSTRUCTIONS =
   "search_notes finds notes containing every word of the query anywhere in the vault; device edits synced by the " +
   "Vault Merge Sync plugin reach it at once. Files that aren't notes get companion notes ('X.pdf' -> 'X.pdf.md', " +
   "front matter `companion: true`); list_companion_work lists what to create or fix and returns the rules to follow. " +
-  "Give the user the url fields " +
-  "(obsidian:// links) to open notes.";
+  "Give the user the url fields as links: they open the note in the Obsidian app.";
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });

@@ -145,6 +145,22 @@ test("results start with a text line and carry obsidian:// urls when OBSIDIAN_VA
   assert.equal(l.out.files[0].url, r.out.url);
 });
 
+test("with WEB_URL, urls are https links to the web editor's /open page", async () => {
+  const e = env({ OBSIDIAN_VAULT: "My Vault", WEB_URL: "https://web.example/" });
+  await e.VAULT.device("Daily/Today.md", "hi");
+  const r = await call(e, "read_note", { path: "Daily/Today.md" });
+  assert.equal(r.out.url, "https://web.example/open?vault=My%20Vault&file=Daily%2FToday.md");
+  const l = await call(e, "list_notes", { folder: "Daily" });
+  assert.equal(l.out.files[0].url, r.out.url);
+});
+
+test("WEB_URL must be an https URL", async () => {
+  for (const bad of ["http://web.example", "web.example", "https://web.example?x=1"]) {
+    const { settingsFrom } = await import("../src/index.js");
+    assert.throws(() => settingsFrom({ VAULT: new (class { get() {} })(), WEB_URL: bad }), /WEB_URL/);
+  }
+});
+
 test("the MCP Worker no longer serves /sync (that is obsidian-vault-sync)", async () => {
   const { default: mcpWorker } = await import("../src/index.js");
   const { ACCESS_ENV: A, TOKEN: T } = await import("./helpers/access.js");

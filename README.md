@@ -208,7 +208,8 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `CF_ACCESS_TEAM_DOMAIN` | (required) | `myteam.cloudflareaccess.com` |
 | `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
-| `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
+| `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `url` links that open each note in the Obsidian app |
+| `WEB_URL` | unset | The web editor's address, e.g. `https://obsidian-vault-web.shaneqi.com`. With it, `url` fields are https links to the editor's `/open` page (tappable in the Claude app), which forwards to `obsidian://open?...`; without it they are the `obsidian://` links themselves |
 | `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
 | `INDEX_LOG` | on | `false` stops logging index events to `Agents/Index logs.md` (set it on each Worker) |
 
@@ -306,7 +307,7 @@ Variables (set in the dashboard; deploys keep them):
 
 | Worker | Variables |
 |---|---|
-| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional); `INDEX_LOG` (optional, `false` = off); `LINK_SECRET` (optional secret for upload links) |
+| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT`, `WEB_URL` (both optional); `INDEX_LOG` (optional, `false` = off); `LINK_SECRET` (optional secret for upload links) |
 | `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app), `INDEX_LOG` (optional, `false` = off) |
 | `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional), `INDEX_LOG` (optional, `false` = off) |
 

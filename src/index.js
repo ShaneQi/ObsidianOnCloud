@@ -24,12 +24,16 @@ export function settingsFrom(env) {
   const writes = (env.ALLOW_WRITES ?? "false").trim().toLowerCase();
   if (writes !== "true" && writes !== "false") throw new ConfigError("ALLOW_WRITES must be true or false");
   const vaultName = (env.OBSIDIAN_VAULT ?? "").trim();
+  // Optional: the web editor's address. With it, url fields are https links to its /open page
+  // (tappable in the Claude app), which sends the browser on to obsidian://open.
+  const webUrl = (env.WEB_URL ?? "").trim().replace(/\/+$/, "");
+  if (webUrl && !/^https:\/\/[^/?#\s]+(\/[^?#\s]*)?$/.test(webUrl)) throw new ConfigError("WEB_URL must be an https URL like https://obsidian-vault-web.example.com");
   // Optional: upload links are signed with LINK_SECRET if set, else with a key the Worker makes and keeps in R2.
   const linkSecret = (env.LINK_SECRET ?? "").trim();
   if (linkSecret && !validSecret(linkSecret)) throw new ConfigError(`LINK_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
   // Optional: the vault note holding the rules list_companion_work returns (default "Agents/Companion rules.md").
   const companionRules = (env.COMPANION_RULES ?? "").trim().replace(/^\/+/, "");
-  return { allowWrites: writes === "true", vaultName: vaultName || null, linkSecret: linkSecret || null, companionRules: companionRules || null };
+  return { allowWrites: writes === "true", vaultName: vaultName || null, webUrl: webUrl || null, linkSecret: linkSecret || null, companionRules: companionRules || null };
 }
 
 function serverError(e) {
