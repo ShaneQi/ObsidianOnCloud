@@ -13,7 +13,11 @@ import { handleSync } from "./sync.js";
 
 const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
 
-/** One cron run: index what changed in the bucket since the last run. */
+/**
+ * One cron run: index what changed in the bucket since the last run. Indexing
+ * a note also records its companion front matter, which is how the cron finds
+ * new, stale, moved and orphaned companions (list_companion_work).
+ */
 export async function reconcile(env) {
   const index = searchIndex(env);
   if (!index) {
@@ -26,6 +30,16 @@ export async function reconcile(env) {
     `search index: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ` +
     `${stats.pending} pending (${Date.now() - started} ms)`,
   );
+  // The same run keeps the companions table current (search-index.js); report what's left for the agent.
+  try {
+    const work = await index.companionWork();
+    const counts = {};
+    for (const i of work) counts[i.type] = (counts[i.type] ?? 0) + 1;
+    stats.companion_work = counts;
+    console.log(`companion work: ${work.length} item(s) ${JSON.stringify(counts)}`);
+  } catch (e) {
+    console.warn(`companion work: ${e?.message ?? e}`);
+  }
   return stats;
 }
 

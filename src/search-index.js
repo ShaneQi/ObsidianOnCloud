@@ -12,12 +12,16 @@
 // A row is only replaced by an equal or newer R2 upload time, so a slow cron
 // run never overwrites what a later server write indexed.
 import { isHidden } from "./vault.js";
+import { companionInfo, findWork } from "./companions.js";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, etag TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(path, content, tokenize = 'trigram')",
   "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  // Companion notes (companions.js): the front matter of every note marked `companion: true`.
+  "CREATE TABLE IF NOT EXISTS companions (path TEXT PRIMARY KEY, source TEXT NOT NULL, source_etag TEXT NOT NULL, orphan INTEGER NOT NULL)",
 ];
+const COMPANIONS_VERSION = "1"; // meta key companions_version: the table was filled from notes indexed before it existed
 
 const TEXT_EXTENSIONS = /\.(md|txt|canvas)$/i;
 export const MAX_INDEXED_CHARS = 300_000; // longer notes are indexed up to here
@@ -52,7 +56,20 @@ export class SearchIndex {
       db.prepare("DELETE FROM files_fts WHERE rowid = (SELECT id FROM files WHERE path = ?1 AND etag = ?2)").bind(path, etag),
       db.prepare("INSERT INTO files_fts (rowid, path, content) SELECT id, path, ?3 FROM files WHERE path = ?1 AND etag = ?2")
         .bind(path, etag, content),
+      ...this.companionStatements(path, etag, isTextFile(path) && typeof text === "string" ? companionInfo(path, text) : null),
     ];
+  }
+
+  /** Replaces the note's companions row (or drops it), only if the files row holds this etag. */
+  companionStatements(path, etag, c) {
+    const db = this.db;
+    const holds = "EXISTS (SELECT 1 FROM files WHERE path = ?1 AND etag = ?2)";
+    const out = [db.prepare(`DELETE FROM companions WHERE path = ?1 AND ${holds}`).bind(path, etag)];
+    if (c) {
+      out.push(db.prepare(`INSERT INTO companions (path, source, source_etag, orphan) SELECT ?1, ?3, ?4, ?5 WHERE ${holds}`)
+        .bind(path, etag, c.source, c.source_etag, c.orphan ? 1 : 0));
+    }
+    return out;
   }
 
   removeStatements(path, etag) {
@@ -66,7 +83,36 @@ export class SearchIndex {
     return [
       db.prepare("DELETE FROM files_fts WHERE rowid = (SELECT id FROM files WHERE path = ?1 AND etag = ?2)").bind(path, etag),
       db.prepare("DELETE FROM files WHERE path = ?1 AND etag = ?2").bind(path, etag),
+      db.prepare("DELETE FROM companions WHERE path = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE path = ?1)").bind(path),
     ];
+  }
+
+  /**
+   * Once: fills `companions` from notes indexed before the table existed
+   * (their etags haven't changed, so a reconcile would never re-read them).
+   */
+  async backfillCompanions() {
+    const done = await this.db.prepare("SELECT value FROM meta WHERE key = 'companions_version'").first("value");
+    if (done === COMPANIONS_VERSION) return;
+    const { results } = await this.db.prepare(
+      "SELECT f.path, f.etag, substr(t.content, 1, 4000) AS head FROM files f JOIN files_fts t ON t.rowid = f.id " +
+      "WHERE f.path LIKE '%.md' AND substr(t.content, 1, 3) = '---'",
+    ).all();
+    const stmts = results.flatMap((r) => this.companionStatements(r.path, r.etag, companionInfo(r.path, r.head)));
+    for (let i = 0; i < stmts.length; i += 100) await this.db.batch(stmts.slice(i, i + 100));
+    await this.db.prepare("INSERT INTO meta (key, value) VALUES ('companions_version', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+      .bind(COMPANIONS_VERSION).run();
+  }
+
+  /** The companion work list (companions.js findWork) from the index. */
+  async companionWork() {
+    await this.ensureSchema();
+    await this.backfillCompanions();
+    const [{ results: files }, { results: companions }] = await this.db.batch([
+      this.db.prepare("SELECT path, etag FROM files"),
+      this.db.prepare("SELECT path, source, source_etag, orphan FROM companions"),
+    ]);
+    return findWork(files, companions.map((c) => ({ ...c, orphan: c.orphan === 1 })));
   }
 
   /** Index one file after this server wrote it. `text` is its content (string) or null. */
@@ -85,6 +131,7 @@ export class SearchIndex {
    */
   async reconcile(bucket, { maxFiles = 200, now = () => new Date() } = {}) {
     await this.ensureSchema();
+    await this.backfillCompanions();
     // Snapshot the index before listing, so a file written meanwhile is never taken for deleted.
     const { results } = await this.db.prepare("SELECT path, etag FROM files").all();
     const known = new Map(results.map((r) => [r.path, r.etag]));

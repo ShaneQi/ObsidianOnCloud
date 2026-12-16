@@ -1,0 +1,183 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.js";
+import { reconcile } from "../src/sync-worker.js";
+import { companionInfo, findWork, linkTarget, parseFrontMatter } from "../src/companions.js";
+import { SearchIndex } from "../src/search-index.js";
+import { FakeR2 } from "./helpers/fake-r2.js";
+import { FakeD1 } from "./helpers/fake-d1.js";
+import { ACCESS_ENV, TOKEN } from "./helpers/access.js";
+
+const note = ({ source, etag, orphan = false }, body = "Text.") =>
+  `---\ncompanion: true\nsource: "[[${source}]]"\nsource_etag: ${etag}\norphan: ${orphan}\n---\n${body}\n`;
+
+function setup(extraEnv = {}) {
+  const env = { ...ACCESS_ENV, VAULT: new FakeR2(), SEARCH: new FakeD1(), ALLOW_WRITES: "true", ...extraEnv };
+  env.VAULT.contentEtags = true;
+  const call = async (name, args = {}) => {
+    const res = await worker.fetch(
+      new Request("https://vault.example/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": TOKEN },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      }),
+      env,
+    );
+    const r = (await res.json()).result;
+    return { error: r.isError ? r.content[0].text : null, out: r.structuredContent, summary: r.content[0].text };
+  };
+  const work = async (args) => {
+    const r = await call("list_companion_work", args);
+    assert.equal(r.error, null, r.error);
+    return r.out;
+  };
+  const etag = (key) => env.VAULT.objects.get(key).etag;
+  return { env, r2: env.VAULT, call, work, etag, sync: () => reconcile(env) };
+}
+
+test("front matter parsing and companion info", () => {
+  assert.deepEqual(parseFrontMatter("---\na: 1\nb: \"x y\"\nc: 'it''s'\nlist:\n  - q\nd: v # note\n---\nbody"), { a: "1", b: "x y", c: "it's", list: "", d: "v" });
+  assert.equal(parseFrontMatter("no front matter"), null);
+  assert.equal(parseFrontMatter("---\na: 1\nnever closed"), null);
+  assert.equal(linkTarget('[[Scans/R.pdf|Report]]'), "Scans/R.pdf");
+  assert.equal(linkTarget("![[/Scans/R.pdf]]"), "Scans/R.pdf");
+  assert.equal(linkTarget("Scans/R.pdf"), "Scans/R.pdf");
+  assert.deepEqual(companionInfo("A/x.pdf.md", note({ source: "A/x.pdf", etag: "e1" })), { source: "A/x.pdf", source_etag: "e1", orphan: false });
+  assert.deepEqual(companionInfo("A/x.pdf.md", "---\ncompanion: true\n---\n"), { source: "A/x.pdf", source_etag: "", orphan: false }, "source defaults to the name");
+  assert.equal(companionInfo("A/x.pdf.md", "---\ncompanion: false\n---\n"), null);
+  assert.equal(companionInfo("A/x.pdf.md", "plain"), null);
+  assert.equal(companionInfo("A/x.pdf", note({ source: "A/x.pdf", etag: "e" })), null, "only notes");
+});
+
+test("findWork: every case", () => {
+  const files = [
+    { path: "new.png", etag: "n1" },
+    { path: "ok.pdf", etag: "o1" }, { path: "ok.pdf.md", etag: "x" },
+    { path: "stale.pdf", etag: "s2" }, { path: "stale.pdf.md", etag: "x" },
+    { path: "taken.docx", etag: "t1" }, { path: "taken.docx.md", etag: "x" },
+    { path: "gone.pdf.md", etag: "x" },
+    { path: "marked.pdf.md", etag: "x" },
+    { path: "back.jpg", etag: "b1" }, { path: "back.jpg.md", etag: "x" },
+    { path: "New folder/renamed.pdf", etag: "r1" }, { path: "old name.pdf.md", etag: "x" },
+    { path: "Scan.pdf", etag: "p1" }, { path: "Scan.md", etag: "x" },
+    { path: "plain note.md", etag: "x" },
+  ];
+  const companions = [
+    { path: "ok.pdf.md", source: "ok.pdf", source_etag: "o1", orphan: false },
+    { path: "stale.pdf.md", source: "stale.pdf", source_etag: "s1", orphan: false },
+    { path: "gone.pdf.md", source: "gone.pdf", source_etag: "g1", orphan: false },
+    { path: "marked.pdf.md", source: "marked.pdf", source_etag: "m1", orphan: true },
+    { path: "back.jpg.md", source: "back.jpg", source_etag: "b1", orphan: true },
+    { path: "old name.pdf.md", source: "old name.pdf", source_etag: "r1", orphan: false },
+    { path: "Scan.md", source: "Scan.pdf", source_etag: "p0", orphan: false },
+  ];
+  const w = findWork(files, companions);
+  assert.deepEqual(w.map((i) => [i.type, i.note]), [
+    ["move", "old name.pdf.md"],
+    ["move", "Scan.md"],
+    ["name_taken", "taken.docx.md"],
+    ["stale", "back.jpg.md"],
+    ["stale", "stale.pdf.md"],
+    ["new", "new.png.md"],
+    ["orphan", "gone.pdf.md"],
+  ]);
+  assert.deepEqual(w[0], { type: "move", note: "old name.pdf.md", to: "New folder/renamed.pdf.md", file: "New folder/renamed.pdf", etag: "r1", from_file: "old name.pdf", stale: false });
+  assert.deepEqual(w[1], { type: "move", note: "Scan.md", to: "Scan.pdf.md", file: "Scan.pdf", etag: "p1", stale: true });
+  assert.equal(w[3].reason, "the file is back; clear orphan");
+  assert.equal(w[4].note_etag, "s1");
+});
+
+test("findWork: ambiguous rename stays orphan + new", () => {
+  const w = findWork(
+    [{ path: "a.png", etag: "e" }, { path: "b.png", etag: "e" }, { path: "old.png.md", etag: "x" }],
+    [{ path: "old.png.md", source: "old.png", source_etag: "e", orphan: false }],
+  );
+  assert.deepEqual(w.map((i) => i.type), ["new", "new", "orphan"]);
+});
+
+test("list_companion_work end to end: index, agent writes, rename, orphan", async () => {
+  const { r2, call, work, etag, sync } = setup();
+  await r2.device("Companion rules.md", "# Rules\nDo it well.");
+  await r2.device("Health/scan.pdf", "%PDF-1 scan");
+  await r2.device("Photos/cat.jpg", "ÿJPEG cat");
+  await r2.device("Daily/Mon.md", "a note");
+  assert.match((await call("list_companion_work")).error, /NOT_READY/, "index not built");
+  await sync();
+
+  let w = await work();
+  assert.equal(w.total, 2);
+  assert.deepEqual(w.counts, { move: 0, name_taken: 0, stale: 0, new: 2, orphan: 0 });
+  assert.deepEqual(w.items.map((i) => i.note), ["Health/scan.pdf.md", "Photos/cat.jpg.md"]);
+  assert.equal(w.rules, "# Rules\nDo it well.");
+  assert.equal(w.rules_note, "Companion rules.md");
+  assert.equal((await work({ folder: "Photos" })).total, 1);
+  assert.equal((await work({ limit: 1 })).items.length, 1);
+
+  // The agent writes both companions through the MCP server: they drop out at once.
+  for (const i of w.items) {
+    const r = await call("write_note", { path: i.note, content: note({ source: i.file, etag: i.etag }) });
+    assert.equal(r.error, null);
+  }
+  w = await work();
+  assert.equal(w.total, 0);
+  assert.match((await call("list_companion_work")).summary, /No companion work/);
+
+  // A device edits the PDF: stale after the cron.
+  await r2.device("Health/scan.pdf", "%PDF-1 scan, page 2");
+  await sync();
+  w = await work();
+  assert.deepEqual(w.items.map((i) => [i.type, i.file, i.etag]), [["stale", "Health/scan.pdf", etag("Health/scan.pdf")]]);
+
+  // A device renames the photo (same bytes): one move, not orphan + new.
+  const bytes = r2.objects.get("Photos/cat.jpg").bytes;
+  await r2.delete("Photos/cat.jpg");
+  await r2.put("Photos/Pets/cat.jpg", bytes);
+  await sync();
+  w = await work();
+  assert.deepEqual(w.items.map((i) => [i.type, i.note, i.to]), [
+    ["move", "Photos/cat.jpg.md", "Photos/Pets/cat.jpg.md"],
+    ["stale", "Health/scan.pdf.md", undefined],
+  ]);
+
+  // A device deletes the PDF: its note becomes an orphan until marked.
+  await r2.delete("Health/scan.pdf");
+  await sync();
+  w = await work();
+  assert.deepEqual(w.items.filter((i) => i.type === "orphan").map((i) => [i.note, i.file]), [["Health/scan.pdf.md", "Health/scan.pdf"]]);
+  const cur = await call("read_note", { path: "Health/scan.pdf.md" });
+  await call("replace_in_note", { path: "Health/scan.pdf.md", find: "orphan: false", replace: "orphan: true" });
+  assert.equal((await work()).counts.orphan, 0, "marked orphans are done");
+  assert.ok(cur.out.version);
+});
+
+test("name taken by a regular note, and a missing rules note", async () => {
+  const { r2, work, sync } = setup({ COMPANION_RULES: "System/Rules.md" });
+  await r2.device("Docs/plan.docx", "PK docx");
+  await r2.device("Docs/plan.docx.md", "My own note, not a companion");
+  await sync();
+  const w = await work();
+  assert.deepEqual(w.items, [{ type: "name_taken", file: "Docs/plan.docx", etag: r2.objects.get("Docs/plan.docx").etag, note: "Docs/plan.docx.md" }]);
+  assert.equal(w.rules, null);
+  assert.equal(w.rules_note, "System/Rules.md");
+  assert.match(w.warning, /does not exist/);
+});
+
+test("companions indexed before the table existed are backfilled", async () => {
+  const { r2, env, work, sync } = setup();
+  await r2.device("a.pdf", "pdf");
+  await r2.device("a.pdf.md", note({ source: "a.pdf", etag: r2.objects.get("a.pdf").etag }));
+  await sync();
+  assert.equal((await work()).total, 0);
+  // Simulate an index from before this change: no companions rows, no version mark.
+  env.SEARCH.sqlite.exec("DELETE FROM companions; DELETE FROM meta WHERE key = 'companions_version'");
+  const ix = new SearchIndex(env.SEARCH);
+  assert.equal((await ix.companionWork()).length, 0, "backfilled from the indexed text");
+  assert.equal(env.SEARCH.sqlite.prepare("SELECT count(*) AS n FROM companions").get().n, 1);
+});
+
+test("the cron reports companion work", async () => {
+  const { r2, sync } = setup();
+  await r2.device("x.png", "png");
+  const stats = await sync();
+  assert.deepEqual(stats.companion_work, { new: 1 });
+});

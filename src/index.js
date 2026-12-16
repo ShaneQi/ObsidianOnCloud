@@ -27,7 +27,9 @@ export function settingsFrom(env) {
   // Optional: upload links are signed with LINK_SECRET if set, else with a key the Worker makes and keeps in R2.
   const linkSecret = (env.LINK_SECRET ?? "").trim();
   if (linkSecret && !validSecret(linkSecret)) throw new ConfigError(`LINK_SECRET must be at least ${MIN_SECRET_LENGTH} characters`);
-  return { allowWrites: writes === "true", vaultName: vaultName || null, linkSecret: linkSecret || null };
+  // Optional: the vault note holding the rules list_companion_work returns (default "Companion rules.md").
+  const companionRules = (env.COMPANION_RULES ?? "").trim().replace(/^\/+/, "");
+  return { allowWrites: writes === "true", vaultName: vaultName || null, linkSecret: linkSecret || null, companionRules: companionRules || null };
 }
 
 function serverError(e) {
