@@ -16,7 +16,7 @@ const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "funct
 /**
  * One cron run: index what changed in the bucket since the last run. Indexing
  * a note also records its companion front matter (companions table), which
- * list_companion_work compares with the files. The work list itself is only
+ * list_companion_work compares with a live listing of the files. The work list itself is only
  * computed when the tool is called, to keep this run's CPU time small.
  */
 export async function reconcile(env) {
