@@ -17,7 +17,7 @@
 // queries: no file is read. Kept current by writes through the Workers at
 // once and by the sync Worker's hourly cron for everything else.
 
-export const DEFAULT_RULES_NOTE = "Companion rules.md";
+export const DEFAULT_RULES_NOTE = "Agents/Companion rules.md";
 
 const isNote = (path) => /\.md$/i.test(path);
 

@@ -109,7 +109,7 @@ test("findWork: ambiguous rename stays orphan + new", () => {
 
 test("list_companion_work end to end: index, agent writes, rename, orphan", async () => {
   const { r2, call, work, etag, sync } = setup();
-  await r2.device("Companion rules.md", "# Rules\nDo it well.");
+  await r2.device("Agents/Companion rules.md", "# Rules\nDo it well.");
   await r2.device("Health/scan.pdf", "%PDF-1 scan");
   await r2.device("Photos/cat.jpg", "ÿJPEG cat");
   await r2.device("Daily/Mon.md", "a note");
@@ -121,7 +121,7 @@ test("list_companion_work end to end: index, agent writes, rename, orphan", asyn
   assert.deepEqual(w.counts, { move: 0, name_taken: 0, stale: 0, new: 2, orphan: 0 });
   assert.deepEqual(w.items.map((i) => i.note), ["Health/scan.pdf.md", "Photos/cat.jpg.md"]);
   assert.equal(w.rules, "# Rules\nDo it well.");
-  assert.equal(w.rules_note, "Companion rules.md");
+  assert.equal(w.rules_note, "Agents/Companion rules.md");
   assert.equal((await work({ folder: "Photos" })).total, 1);
   assert.equal((await work({ limit: 1 })).items.length, 1);
 

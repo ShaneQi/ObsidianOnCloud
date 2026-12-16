@@ -64,7 +64,7 @@ use it. The server finds the work and an agent does it:
   found by the same etag, or it was named before this rule), **name_taken** (a regular note
   already holds the name), **stale** (the file changed, or came back after being marked
   orphan), **new** (no companion) and **orphan** (the file is gone and the note isn't marked
-  yet). It returns the text of the vault note `Companion rules.md` (or `COMPANION_RULES`) with
+  yet). It returns the text of the vault note `Agents/Companion rules.md` (or `COMPANION_RULES`) with
   the list, so any agent that calls it gets the rules too; change the rules by editing that note.
 - A scheduled Claude task (nightly) calls the tool and works through the list with
   `read_file`, `write_note`, `move_note` and `replace_in_note`. Its own writes drop out of the
@@ -145,7 +145,7 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
-| `COMPANION_RULES` | `Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
+| `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) are in
 `wrangler.toml`. The hourly cron trigger (`0 * * * *`) is in `wrangler.sync.toml`; the
