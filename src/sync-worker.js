@@ -13,7 +13,12 @@ import { handleSync } from "./sync.js";
 
 const searchIndex = (env) => (env.SEARCH && typeof env.SEARCH.prepare === "function" ? new SearchIndex(env.SEARCH) : null);
 
-/** One cron run: index what changed in the bucket since the last run. */
+/**
+ * One cron run: index what changed in the bucket since the last run. Indexing
+ * a note also records its companion front matter (companions table), which
+ * list_companion_work compares with the files. The work list itself is only
+ * computed when the tool is called, to keep this run's CPU time small.
+ */
 export async function reconcile(env) {
   const index = searchIndex(env);
   if (!index) {

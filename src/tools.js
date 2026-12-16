@@ -1,9 +1,10 @@
 // The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
 // result formatting. Vault logic lives in vault.js.
 import { UserError } from "./errors.js";
+import { DEFAULT_RULES_NOTE } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
-import { Vault, normalizePath } from "./vault.js";
+import { Vault, folderPrefix, normalizePath } from "./vault.js";
 
 // ---------- argument schemas and checks ----------
 
@@ -144,6 +145,49 @@ export const TOOLS = [
         summary: data.done
           ? `Search index up to date (${s.indexed} indexed, ${s.removed} removed this call)`
           : `${s.indexed} indexed, ${s.removed} removed; ${s.pending} file(s) left: call again`,
+        data,
+      };
+    }),
+
+  tool("list_companion_work", "List companion note work",
+    "Companion notes: every file that isn't a Markdown note (PDF, image, audio, anything) gets a note named after the file " +
+    "plus '.md' ('Scans/Report.pdf' -> 'Scans/Report.pdf.md') holding its text or a description. This lists the companions to " +
+    "create, update, move, or mark orphan, and returns the vault's rules note (`rules`) with them: follow those rules to do " +
+    "each item, using read_file, read_note, write_note, replace_in_note and move_note. Items are in the order to do them. " +
+    "The list is computed from the search index: your own changes through this server drop out at once, so call again for the next page " +
+    "until `total` is 0. Doesn't change anything.",
+    {
+      folder: opt(str("Only items whose file or note is in this folder", { maxLength: 512 })),
+      limit: opt({ type: "integer", minimum: 1, maximum: 200, description: "Most items to return (default 50); `counts` covers all" }),
+    },
+    READ,
+    async ({ args, vault, settings }) => {
+      if (!vault.index) throw new UserError("NO_INDEX: the server has no search index (SEARCH binding missing), which this needs");
+      const status = await vault.index.status();
+      if (!status?.built) throw new UserError("NOT_READY: the search index hasn't covered the whole vault yet; call reindex_search until done, then try again");
+      const prefix = folderPrefix(args.folder);
+      const all = (await vault.index.companionWork())
+        .filter((i) => !prefix || [i.file, i.note, i.to].some((p) => p && p.startsWith(prefix)));
+      const counts = { move: 0, name_taken: 0, stale: 0, new: 0, orphan: 0 };
+      for (const i of all) counts[i.type]++;
+      const rulesPath = settings.companionRules ?? DEFAULT_RULES_NOTE;
+      const rulesNote = await vault.bucket.get(rulesPath);
+      const items = all.slice(0, args.limit ?? 50);
+      const data = {
+        total: all.length,
+        counts,
+        items,
+        rules_note: rulesPath,
+        rules: rulesNote ? await rulesNote.text() : null,
+        index: { synced: status.synced, pending: status.pending },
+      };
+      if (!rulesNote) data.warning = `The rules note '${rulesPath}' does not exist; ask the user for the rules before doing any item.`;
+      if (status.pending) data.warning = [data.warning, `${status.pending} changed file(s) aren't indexed yet; call reindex_search first for an exact list.`].filter(Boolean).join(" ");
+      const parts = Object.entries(counts).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`);
+      return {
+        summary: all.length
+          ? `${all.length} companion item(s): ${parts.join(", ")}. Showing ${items.length}. Follow \`rules\` for each.`
+          : "No companion work: every file has an up-to-date companion note.",
         data,
       };
     }),

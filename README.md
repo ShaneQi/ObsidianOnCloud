@@ -17,7 +17,8 @@ works against the bucket, without merging (see "Remotely Save" below).
 MCP tools:
 
 - **Read tools:** `list_notes`, `read_note`, `search_notes`, `list_note_versions`, `read_note_version`,
-  `reindex_search` (one search index batch; works with writes off), `read_file` (any file up to
+  `reindex_search` (one search index batch; works with writes off), `list_companion_work` (see
+  "Companion notes" below), `read_file` (any file up to
   25 MB: images come back as an MCP image, other files as an embedded resource blob)
 - **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
   `replace_in_note`, `move_note`, `delete_note`, `restore_note_version`, `write_file` (any file
@@ -44,6 +45,30 @@ Setup (once): Zero Trust > Access > Applications, add a self-hosted application 
 `obsidian-vault-mcp.shaneqi.com/upload/*` with one policy whose action is **Bypass** (include:
 Everyone). Access uses the most specific path, so `/mcp` stays behind sign-in; the Worker only
 accepts a valid token on `/upload/`.
+
+### Companion notes
+
+Every file that isn't a Markdown note (PDF, image, audio, Word, anything) gets a companion
+note next to it, named after the file's full name plus `.md` (`Scans/Report.pdf` ->
+`Scans/Report.pdf.md`), holding the file's text or a description, so search and agents can
+use it. The server finds the work and an agent does it:
+
+- A companion is marked in its front matter: `companion: true`, `source: "[[Scans/Report.pdf]]"`
+  (full vault path), `source_etag:` (the file's etag when the note was written), `orphan:`.
+- Whenever the search index indexes a note, it parses that front matter into a `companions`
+  table in D1 ([`src/companions.js`](src/companions.js)). Writes through the Workers update it at
+  once; the sync Worker's hourly cron catches everything else (Finder, other sync tools). The
+  work list is computed only when the tool is called, so the cron's CPU time barely changes.
+- `list_companion_work` compares every file's etag with its companion and returns, in the
+  order to do them: **move** (a companion at the wrong path: its file was renamed or moved,
+  found by the same etag, or it was named before this rule), **name_taken** (a regular note
+  already holds the name), **stale** (the file changed, or came back after being marked
+  orphan), **new** (no companion) and **orphan** (the file is gone and the note isn't marked
+  yet). It returns the text of the vault note `Agents/Companion rules.md` (or `COMPANION_RULES`) with
+  the list, so any agent that calls it gets the rules too; change the rules by editing that note.
+- A scheduled Claude task (nightly) calls the tool and works through the list with
+  `read_file`, `write_note`, `move_note` and `replace_in_note`. Its own writes drop out of the
+  list at once, so it pages by calling again.
 
 ## How it works
 
@@ -120,6 +145,7 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `obsidian://open?...` links to results |
+| `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) are in
 `wrangler.toml`. The hourly cron trigger (`0 * * * *`) is in `wrangler.sync.toml`; the

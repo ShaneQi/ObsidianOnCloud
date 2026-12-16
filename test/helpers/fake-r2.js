@@ -12,6 +12,7 @@ export class FakeR2 {
     this.objects = new Map();
     this.seq = 0;
     this.ops = 0;
+    this.contentEtags = false; // true: etag = MD5 of the bytes, as real R2 gives single-part uploads
   }
 
   meta(key) {
@@ -59,7 +60,9 @@ export class FakeR2 {
     this.seq++;
     this.objects.set(key, {
       bytes,
-      etag: createHash("md5").update(bytes).update(String(this.seq)).digest("hex"),
+      etag: this.contentEtags
+        ? createHash("md5").update(bytes).digest("hex")
+        : createHash("md5").update(bytes).update(String(this.seq)).digest("hex"),
       uploaded: new Date(Date.now() + this.seq),
       httpMetadata: opts.httpMetadata ?? {},
       customMetadata: opts.customMetadata ?? {},
