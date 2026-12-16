@@ -36,6 +36,9 @@ edits from devices and Claude instead of overwriting them.
   Obsidian does). An open image or PDF can be swapped with Replace file… (the old one
   stays in version history). Uploads never replace a file: a taken name becomes
   `name 1.png`. Up to 50 MB per file.
+- File names stay valid on every device: an upload or a rename whose name has
+  `\ / : * ? " < > |` is saved with `-` in their place (`W:EGFR.pdf` becomes `W-EGFR.pdf`),
+  and the page says so.
 - Picks up changes from other devices every 30 seconds and when the tab comes back.
 
 Shortcuts: `Alt+N` new note, `Ctrl/Cmd+O` files, `Ctrl/Cmd+Shift+F` search,

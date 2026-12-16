@@ -92,6 +92,7 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
 - Turn it off by setting the variable `INDEX_LOG=false` on a Worker (unset means on). Each of the
   three Workers reads its own, so set it on all three to stop logging entirely.
 
+### Companion notes
 
 Every file whose text the search index doesn't hold (anything but `.md`, `.txt` and `.canvas`:
 PDF, image, audio, Word...) gets a companion note next to it, named after the file's full name plus `.md` (`Scans/Report.pdf` ->
@@ -208,6 +209,11 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
    Copy its **AUD tag**.
 4. Workers > `obsidian-vault-mcp` > Settings > Variables and Secrets: set the variables
    in the table below. Deploys keep them (`keep_bindings`).
+5. Optional, for tappable links in the Claude app: set `WEB_URL` here by hand (it is not in
+   `wrangler.toml`, so a changed address needs no deploy), and add
+   `obsidian-vault-web.shaneqi.com/open` to an Access application with a **Bypass** policy
+   (here the existing "Bypass" app), so a tap opens Obsidian
+   without an Access sign-in first. See [web/README.md](web/README.md#open-in-obsidian-links-open).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -255,6 +261,7 @@ Missing settings answer `500`; no or bad token answers `401` and logs
 | Path | Auth | |
 |---|---|---|
 | `POST /mcp` | Access | MCP, stateless Streamable HTTP, JSON responses |
+| `GET/PUT /upload/<token>` | the signed token (Access Bypass) | One-time file upload (see "Upload links") |
 | `GET /health`, `/healthz`, `/` | none | `ok` / a one-line description |
 
 ## Sync API (ObsidianVaultSync plugin, `obsidian-vault-sync` Worker)
@@ -271,7 +278,7 @@ Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
 |---|---|---|
 | `GET /sync/manifest` | Access service token | Every synced file: path, etag, size, mtime |
 | `GET /sync/file?path=` | same | File bytes; `ETag` and `X-Mtime` headers |
-| `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed |
+| `PUT /sync/file?path=` | same | Write with `If-Match: <etag>` or `If-None-Match: *` (create); optional `X-Mtime` (seconds). `412` + current etag if the file changed. A create whose name has `\ : * ? " < > \|` is saved under a safe name and answers `path` and `renamed_from` |
 | `DELETE /sync/file?path=` | same | Delete with `If-Match: <etag>`; `412` if it changed |
 | `POST /sync/reindex` | same | One search index rebuild batch (the plugin's "Rebuild server search index"); JSON `indexed`, `pending`, `done` |
 | `GET /health` | none | `ok` |
@@ -333,6 +340,11 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 
 - Paths are vault-relative with the extension: `Daily/2026-12-14.md`.
 - Keep YAML front matter, `[[wikilinks]]` and `#tags`; `move_note` updates links to the moved file.
+- For a PDF, image or any file but `.md`, `.txt` and `.canvas`, read its companion `X.md`
+  instead, unless its `text:` is `none` or `described`; `read_file` names the companion.
+- New names with `\ / : * ? " < > |` are saved with `-` instead; the result's `renamed_from`
+  says so.
+- Give the user the `url` fields as links (https `/open` links when `WEB_URL` is set).
 - `search_notes`: every word of the query must appear in the path or text (substring,
   case-insensitive; `"quoted phrase"` for exact text); words of 3+ characters use the
   index and rank results by relevance, shorter words are checked with `LIKE`.
@@ -356,6 +368,9 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 | `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
 | Edit not on the phone | It arrives on the phone's next sync |
 | Plugin's "Rebuild server search index" says to update the Worker | The sync Worker predates `/sync/reindex`; redeploy it |
+| A file shows up under another name (`W-EGFR.pdf` for `W:EGFR.pdf`) | Expected: names some devices can't create are renamed with `-` (on upload, or by the hourly cron, logged in `Agents/Index logs.md`) |
+| `url` fields are `obsidian://` links the Claude app won't tap | Set `WEB_URL` on `obsidian-vault-mcp` |
+| A `/open` link asks for an Access sign-in first | Add `obsidian-vault-web.shaneqi.com/open` to an Access app with a Bypass policy |
 
 ## Continuous integration
 
@@ -382,6 +397,16 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/vault.js` | R2 operations, version checks, `.history/` copies, search (index or scan) |
 | `src/sync.js` | Sync API for the ObsidianVaultSync plugin: manifest, conditional file read/write/delete |
 | `src/search-index.js` | D1 schema, index updates, cron reconcile, FTS queries |
+| `src/reindex.js` | One rebuild batch, shared by the cron, `reindex_search`, `/sync/reindex` and the editor |
+| `src/index-log.js` | Appends index events to `Agents/Index logs.md` |
+| `src/companions.js` | `companions` table and `list_companion_work` |
+| `src/content-types.js` | Content types and `isTextFile` (which files search holds as text, so need no companion) |
+| `src/names.js` | Safe file names (`-` for characters some devices can't create) |
+| `src/fix-names.js` | Hourly cron step that renames existing files with bad names |
+| `src/links.js` | Link resolution and link updates on rename (shared with the web preview) |
+| `src/note-meta.js` | Note properties, tags and links for Bases views |
+| `src/upload-links.js`, `src/upload-route.js` | Signed one-time upload links and the `/upload/<token>` page |
+| `src/web-api.js` | The editor's API (`/sync/*` plus `/web/*`) |
 | `src/errors.js` | `UserError`: messages with a code prefix, shown to Claude |
 | `scripts/r2-edit.mjs` | Edit the bucket over the S3 API (no packages) for sync tests |
 | `test/` | `node --test`; in-memory R2 fake, D1 fake on `node:sqlite` (FTS5), Access JWT helper |

@@ -36,7 +36,7 @@ export const isHidden = (path) => PLUGIN_FILES.has(path) || path.split("/").some
 function visiblePath(input) {
   const path = normalizePath(input);
   if (isHidden(path)) {
-    throw new UserError(`HIDDEN_PATH: '${path}' is not synced to devices (files and folders starting with '.' are skipped by Remotely Save)`);
+    throw new UserError(`HIDDEN_PATH: '${path}' is not synced to devices (files and folders starting with '.' are never synced)`);
   }
   return path;
 }
