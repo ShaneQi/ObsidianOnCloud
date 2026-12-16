@@ -149,7 +149,9 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   `If-None-Match: *`, which the web editor and older plugins use (it adds " 2", " 3"… if the
   safe name is taken, and returns the `path` it used). An older plugin then sees its old
   name gone from the server and downloads the new one. Existing files with bad names can
-  still be edited in place. The plugin (0.1.5+)
+  still be edited in place, and the sync Worker's hourly cron renames them (up to 50 a
+  run, files before notes, through `move_note`'s code, so links follow and the old version
+  stays in `.history/`), logging each rename to `Agents/Index logs.md`. The plugin (0.1.5+)
   renames such files on the device before it uploads them.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies

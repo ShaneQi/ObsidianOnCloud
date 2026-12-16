@@ -4,12 +4,14 @@
 // (one per device); people's sign-ins are refused. To turn sync off, remove
 // the Worker's domain or its Access app. POST /sync/reindex runs one batch
 // of the search index rebuild (the plugin's "Rebuild search index" button);
-// the hourly cron (wrangler.sync.toml) runs the same batch.
+// the hourly cron (wrangler.sync.toml) first renames files whose names some
+// devices can't create (fix-names.js), then runs the same batch.
 // /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { searchIndexFromEnv } from "./search-index.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
+import { fixNames } from "./fix-names.js";
 
 const searchIndex = (env, source = "sync") => searchIndexFromEnv(env, source);
 
@@ -32,6 +34,17 @@ export async function reconcile(env) {
     `${stats.pending} pending (${Date.now() - started} ms)`,
   );
   return stats;
+}
+
+/** The cron: fix bad names, then index. A name-fix failure never stops the indexing. */
+export async function hourly(env) {
+  try {
+    const r = await fixNames(env.VAULT, searchIndex(env, "cron"));
+    if (r.renamed.length || r.failed.length) console.log(`names: ${r.renamed.length} renamed, ${r.failed.length} failed`);
+  } catch (e) {
+    console.warn(`names: ${e?.message ?? e}`);
+  }
+  return reconcile(env);
 }
 
 const text = (body, status) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -66,6 +79,6 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(reconcile(env));
+    ctx.waitUntil(hourly(env));
   },
 };
