@@ -193,7 +193,7 @@ Variables (set in the dashboard; deploys keep them):
 |---|---|
 | `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT` (optional) |
 | `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
-| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME` (optional) |
+| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
 
 Search index rebuild on demand, one 200-file batch per call, in every Worker: the
 `reindex_search` MCP tool, `POST /sync/reindex` (the plugin's "Rebuild server search

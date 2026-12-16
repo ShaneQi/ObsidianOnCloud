@@ -9,7 +9,11 @@
 // Access adds, verified by the shared src/access.js); service tokens are
 // refused. Then:
 //
-//   /api/config   { vault: VAULT_NAME, user: email } for the page header
+//   /api/config   { vault: VAULT_NAME, user: email, attachmentFolder:
+//                 ATTACHMENT_FOLDER (Obsidian's "Default location for new
+//                 attachments": "/" vault root, the default; "./" next to the
+//                 note; "./sub" a subfolder next to it; or a folder path),
+//                 maxUploadBytes }
 //   /api/*        the vault API (../../src/web-api.js)
 //   everything    the static editor in public/ (the ASSETS binding)
 //   else
@@ -18,6 +22,7 @@
 // X-Requested-With: vault-web, which a page on another site can't send
 // without a CORS preflight this Worker never answers.
 import { accessConfig, accessToken, verifyAccessJwt } from "../../src/access.js";
+import { contentType } from "../../src/content-types.js";
 import { SearchIndex } from "../../src/search-index.js";
 import { handleWebApi } from "../../src/web-api.js";
 
@@ -35,21 +40,23 @@ const API_ROUTES = {
   "/api/reindex": "/web/reindex",
 };
 
+// Uploads above this are refused: a Worker has 128 MB of memory, and
+// replacing a file holds both the new and the old copy (for .history/).
+export const MAX_UPLOAD_BYTES = 50_000_000;
+
 // Request headers passed to the vault API; nothing else (no cookies, no JWT).
 const FORWARD_HEADERS = ["Content-Type", "If-Match", "If-None-Match", "X-Mtime"];
 
-const TYPES = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
-  svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif", pdf: "application/pdf",
-  mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", mp4: "video/mp4", webm: "video/webm",
-  md: "text/plain; charset=utf-8", txt: "text/plain; charset=utf-8", json: "text/plain; charset=utf-8",
-  canvas: "text/plain; charset=utf-8", css: "text/plain; charset=utf-8", csv: "text/plain; charset=utf-8",
-};
-
-/** Content type for a vault file by extension; unknown files download. */
+/**
+ * Content type for serving a vault file: images, PDF, audio and video as
+ * themselves (shown in <img>/<iframe>/<audio>), text types as plain text so
+ * nothing here runs as a page, unknown files as a download.
+ */
 export function fileType(path) {
-  const ext = /\.([^./]+)$/.exec(path)?.[1]?.toLowerCase();
-  return TYPES[ext] ?? "application/octet-stream";
+  const type = contentType(path);
+  if (type === "image/svg+xml") return type;
+  if (/^text\/|json|xml/.test(type)) return "text/plain; charset=utf-8";
+  return type;
 }
 
 // The editor's own page: scripts and styles from this origin only (CodeMirror
@@ -92,7 +99,8 @@ async function signedIn(request, env) {
 async function api(request, env, url, claims) {
   if (url.pathname === "/api/config") {
     const vault = (env.VAULT_NAME ?? "").trim() || null;
-    return new Response(JSON.stringify({ vault, user: claims.email }), {
+    const attachmentFolder = (env.ATTACHMENT_FOLDER ?? "").trim() || "/";
+    return new Response(JSON.stringify({ vault, user: claims.email, attachmentFolder, maxUploadBytes: MAX_UPLOAD_BYTES }), {
       headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
     });
   }
@@ -100,6 +108,9 @@ async function api(request, env, url, claims) {
   if (!target) return text("Not found\n", 404);
   if (!["GET", "HEAD"].includes(request.method) && request.headers.get(CSRF_HEADER) !== CSRF_VALUE) {
     return text(`Missing ${CSRF_HEADER} header\n`, 403);
+  }
+  if (Number(request.headers.get("Content-Length")) > MAX_UPLOAD_BYTES) {
+    return text(`Files over ${MAX_UPLOAD_BYTES / 1_000_000} MB can't be uploaded here.\n`, 413);
   }
   if (!env.VAULT || typeof env.VAULT.get !== "function") {
     return text("Server is missing the VAULT R2 bucket binding (see wrangler.toml).\n", 500);
@@ -113,7 +124,9 @@ async function api(request, env, url, claims) {
   const res = await handleWebApi(new Request(`https://vault-api${target}${url.search}`, {
     method: request.method,
     headers,
-    body: ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer(),
+    // Streamed through, so a large upload is held in memory once (by the vault API).
+    body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
+    duplex: "half",
   }), env.VAULT, index);
   const out = new Response(res.body, res);
   out.headers.set("Cache-Control", "no-store");

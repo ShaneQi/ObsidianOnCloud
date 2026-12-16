@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { fileType } from "../src/index.js";
+import worker, { MAX_UPLOAD_BYTES, fileType } from "../src/index.js";
 import { ACCESS_ENV, TOKEN, signToken } from "../../test/helpers/access.js";
 import { FakeR2 } from "../../test/helpers/fake-r2.js";
 
@@ -79,6 +79,9 @@ test("raw files get a content type by extension and a sandbox CSP", async () => 
   assert.match(res.headers.get("ETag"), /^".+"$/);
   assert.equal(fileType("x.MD"), "text/plain; charset=utf-8");
   assert.equal(fileType("x.exe"), "application/octet-stream");
+  assert.equal(fileType("x.html"), "text/plain; charset=utf-8");
+  assert.equal(fileType("x.canvas"), "text/plain; charset=utf-8");
+  assert.equal(fileType("x.PNG"), "image/png");
 });
 
 test("hidden paths stay hidden", async () => {
@@ -89,7 +92,41 @@ test("hidden paths stay hidden", async () => {
 
 test("config names the vault and the signed-in person", async () => {
   const res = await req(env({ VAULT_NAME: "KB" }), "GET", "/api/config");
-  assert.deepEqual(await res.json(), { vault: "KB", user: "me@example.com" });
+  assert.deepEqual(await res.json(), { vault: "KB", user: "me@example.com", attachmentFolder: "/", maxUploadBytes: MAX_UPLOAD_BYTES });
+  const custom = await req(env({ ATTACHMENT_FOLDER: " ./assets " }), "GET", "/api/config");
+  assert.equal((await custom.json()).attachmentFolder, "./assets");
+});
+
+test("binary uploads are stored byte for byte with their content type, and never overwrite unseen", async () => {
+  const e = env();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0x80, 0xfe]);
+  const create = { ...W, "Content-Type": "application/octet-stream", "If-None-Match": "*" };
+  const res = await req(e, "PUT", "/api/file?path=Attachments%2Fpic.png", { headers: create, body: new Blob([png]) });
+  assert.equal(res.status, 201);
+  const stored = e.VAULT.objects.get("Attachments/pic.png");
+  assert.deepEqual([...stored.bytes], [...png]);
+  assert.equal(stored.httpMetadata.contentType, "image/png");
+  // The same name again is refused, so the page picks "pic 1.png" instead.
+  assert.equal((await req(e, "PUT", "/api/file?path=Attachments%2Fpic.png", { headers: create, body: new Blob([png]) })).status, 412);
+  // Replacing needs the current etag; the old bytes go to history.
+  const { etag } = await res.json();
+  const next = new Uint8Array([1, 2, 3]);
+  const put = await req(e, "PUT", "/api/file?path=Attachments%2Fpic.png", { headers: { ...W, "If-Match": `"${etag}"` }, body: next });
+  assert.equal(put.status, 200);
+  assert.deepEqual([...e.VAULT.objects.get("Attachments/pic.png").bytes], [1, 2, 3]);
+  assert.ok([...e.VAULT.objects.keys()].some((k) => k.startsWith(".history/Attachments/pic.png/")));
+  const got = await req(e, "GET", "/api/file?path=Attachments%2Fpic.png");
+  assert.equal(got.headers.get("Content-Type"), "image/png");
+});
+
+test("uploads over the size limit are refused before they are read", async () => {
+  const e = env();
+  const res = await req(e, "PUT", "/api/file?path=big.mp4", {
+    headers: { ...W, "If-None-Match": "*", "Content-Length": String(MAX_UPLOAD_BYTES + 1) },
+    body: "x",
+  });
+  assert.equal(res.status, 413);
+  assert.equal(e.VAULT.objects.size, 0);
 });
 
 test("a missing binding is a clear 500", async () => {

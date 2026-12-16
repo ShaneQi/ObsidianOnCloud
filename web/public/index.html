@@ -17,6 +17,7 @@
         <strong id="vault-name">Vault</strong>
         <span class="spacer"></span>
         <button id="new-note" class="icon" title="New note (Alt+N)" aria-label="New note">＋</button>
+        <button id="upload" class="icon" title="Upload files (or drop them on a folder)" aria-label="Upload files">⤒</button>
         <button id="refresh" class="icon" title="Refresh file list" aria-label="Refresh">⟳</button>
       </div>
       <div class="tabs" role="tablist">
@@ -52,6 +53,8 @@
             <button id="act-rename">Rename or move…</button>
             <button id="act-history">Version history…</button>
             <button id="act-download">Download</button>
+            <button id="act-upload">Upload files…</button>
+            <button id="act-replace" hidden>Replace file…</button>
             <button id="act-reindex">Rebuild search index</button>
             <button id="act-delete" class="danger">Delete…</button>
           </div>
@@ -86,6 +89,8 @@
     </div>
   </dialog>
 
+  <input id="upload-input" type="file" multiple hidden>
+  <input id="replace-input" type="file" hidden>
   <div id="toast" class="toast" hidden></div>
 </body>
 </html>

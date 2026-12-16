@@ -9,7 +9,10 @@
 //   here, and `.history/` holds our copies of earlier versions.
 // - `_remotely-save-metadata-on-remote.*` belongs to the plugin: hidden.
 import { UserError } from "./errors.js";
+import { contentType } from "./content-types.js";
 import { isTextFile } from "./search-index.js";
+
+export { contentType };
 
 export const HISTORY_PREFIX = ".history/";
 const PLUGIN_FILES = new Set(["_remotely-save-metadata-on-remote.json", "_remotely-save-metadata-on-remote.bin"]);
@@ -38,12 +41,6 @@ function visiblePath(input) {
 export const folderPrefix = (input) => (input == null || input.trim() === "" || input.trim() === "/" ? "" : `${visiblePath(input)}/`);
 
 const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOString(), version: o.etag });
-
-export function contentType(path) {
-  if (path.endsWith(".md")) return "text/markdown; charset=utf-8";
-  if (path.endsWith(".json") || path.endsWith(".canvas")) return "application/json; charset=utf-8";
-  return "text/plain; charset=utf-8";
-}
 
 const bytes = (s) => new TextEncoder().encode(s).length;
 
