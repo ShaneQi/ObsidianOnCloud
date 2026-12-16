@@ -57,8 +57,8 @@ use it. The server finds the work and an agent does it:
   (full vault path), `source_etag:` (the file's etag when the note was written), `orphan:`.
 - Whenever the search index indexes a note, it parses that front matter into a `companions`
   table in D1 ([`src/companions.js`](src/companions.js)). Writes through the Workers update it at
-  once; the sync Worker's hourly cron catches everything else (Finder, other sync tools) and
-  logs the open work.
+  once; the sync Worker's hourly cron catches everything else (Finder, other sync tools). The
+  work list is computed only when the tool is called, so the cron's CPU time barely changes.
 - `list_companion_work` compares every file's etag with its companion and returns, in the
   order to do them: **move** (a companion at the wrong path: its file was renamed or moved,
   found by the same etag, or it was named before this rule), **name_taken** (a regular note

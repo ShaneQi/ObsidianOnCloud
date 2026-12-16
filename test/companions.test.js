@@ -186,10 +186,3 @@ test("companions indexed before the table existed are backfilled", async () => {
   assert.equal((await ix.companionWork()).length, 0, "backfilled from the indexed text");
   assert.equal(env.SEARCH.sqlite.prepare("SELECT count(*) AS n FROM companions").get().n, 1);
 });
-
-test("the cron reports companion work", async () => {
-  const { r2, sync } = setup();
-  await r2.device("x.png", "png");
-  const stats = await sync();
-  assert.deepEqual(stats.companion_work, { new: 1 });
-});

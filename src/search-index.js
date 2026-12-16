@@ -96,7 +96,7 @@ export class SearchIndex {
     if (done === COMPANIONS_VERSION) return;
     const { results } = await this.db.prepare(
       "SELECT f.path, f.etag, substr(t.content, 1, 4000) AS head FROM files f JOIN files_fts t ON t.rowid = f.id " +
-      "WHERE f.path LIKE '%.md' AND substr(t.content, 1, 3) = '---'",
+      "WHERE f.path LIKE '%.md' AND substr(t.content, 1, 3) = '---' AND instr(substr(t.content, 1, 4000), 'companion:') > 0",
     ).all();
     const stmts = results.flatMap((r) => this.companionStatements(r.path, r.etag, companionInfo(r.path, r.head)));
     for (let i = 0; i < stmts.length; i += 100) await this.db.batch(stmts.slice(i, i + 100));

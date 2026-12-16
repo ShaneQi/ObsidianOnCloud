@@ -24,7 +24,7 @@ const isNote = (path) => /\.md$/i.test(path);
 /** Top-level `key: value` pairs of a note's YAML front matter, or null. Lists and nesting are skipped. */
 export function parseFrontMatter(text) {
   if (typeof text !== "string" || !/^---\r?\n/.test(text)) return null;
-  const lines = text.split(/\r?\n/);
+  const lines = text.slice(0, 8192).split(/\r?\n/); // front matter is at the top; don't split a long note
   const out = {};
   for (let i = 1; i < lines.length && i < 200; i++) {
     const line = lines[i];
@@ -139,5 +139,6 @@ export function findWork(files, rows) {
   items.push(...fresh);
 
   const rank = (i) => ORDER.indexOf(i.type);
-  return items.sort((a, b) => rank(a) - rank(b) || (a.note ?? a.file).localeCompare(b.note ?? b.file));
+  const key = (i) => i.note ?? i.file;
+  return items.sort((a, b) => rank(a) - rank(b) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }
