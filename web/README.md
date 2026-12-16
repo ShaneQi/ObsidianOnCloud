@@ -13,6 +13,18 @@ edits from devices and Claude instead of overwriting them.
   wikilinks, `![[embeds]]` (images, audio, video, PDF), `#tags`, `==highlights==`,
   callouts, properties (front matter) and clickable task checkboxes.
   Edit, Read, and side-by-side Split views. Works on phones (the file list becomes a drawer).
+- Canvases (`.canvas`) open as a board in Read view: cards at their positions, groups,
+  connections with arrows, colours and labels, zoom and Fit. Text cards are rendered as
+  Markdown, file cards link to (or show) their file. The JSON is edited in Edit view.
+- Bases (`.base`) open as their views in Read view: table, cards (with `image`) and list;
+  other view types (kanban, map, a plugin's) are shown as a table. Filters (and / or /
+  not, global and per view), formulas, `order`, `sort`, `groupBy`, `limit`, summaries and
+  `displayName`s are evaluated over every file in the vault, with the expression language's
+  operators, date arithmetic, `file.*` properties and functions (`hasTag`, `inFolder`,
+  `hasLink`, `if`, `date`, `now`, `link`, text, number, list and date methods). Notes'
+  properties, tags and links come from the search index ([`../src/note-meta.js`](../src/note-meta.js)),
+  so a base needs the index built. Whatever a base uses that isn't supported is listed
+  above the view instead of failing. The YAML is edited in Edit view.
 - Saves automatically about a second after you stop typing (or `Ctrl/Cmd+S`).
 - New note, rename or move (links to the note in other notes and canvases are updated, as
   in Obsidian), delete, download, version history with restore, and
@@ -63,6 +75,7 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 | `POST /api/move` | `/web/move` (move_note) |
 | `GET /api/versions?path=`, `/api/version?path=&id=` | `/web/versions`, `/web/version` |
 | `POST /api/reindex` | `/web/reindex` (one search index batch) |
+| `GET /api/notes-meta?after=` | `/web/notes-meta` (front matter, tags and links of every note, 100 a page, for Bases) |
 | `GET /api/config` | answered here: `{ vault, user, attachmentFolder, maxUploadBytes }` |
 
 ## Security
@@ -120,13 +133,16 @@ web/src/index.js           Worker: Access check, /api/* -> ../src/web-api.js, st
 web/src/client/app.js      the editor page: tree, editor, saving and merging, search, history
 web/src/client/markdown.js Obsidian-flavoured Markdown rendering and link resolution
 web/src/client/merge.js    3-way line merge (copy of ObsidianVaultSync src/merge.ts)
+web/src/client/canvas.js   .canvas read view
+web/src/client/bases.js    .base read view: YAML, filters, the expression language, views
 web/public/                index.html, style.css; app.js is built
 web/test/                  node --test
 ```
 
 Dependencies are browser-only and bundled at build time: CodeMirror 6 (editor),
-marked (Markdown), DOMPurify (sanitizing), node-diff3 (merge, as in the plugin).
+marked (Markdown), DOMPurify (sanitizing), node-diff3 (merge, as in the plugin),
+yaml (Bases and note properties).
 The Worker code adds none, and the repo's root package stays dependency-free.
 
-Not done yet: updating links when a note is renamed,
-`.canvas` and Bases views (they open as text).
+Canvases and bases are read-only views: editing a card or a view's settings is done in
+the file's text (Edit view), not by dragging or menus.

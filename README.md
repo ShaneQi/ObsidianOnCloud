@@ -303,7 +303,7 @@ index" command) and "Rebuild search index" in the editor's ⋯ menu.
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
 ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
-`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`, updates links; `"updateLinks": false` to skip), `GET /web/versions?path=`,
+`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`, updates links; `"updateLinks": false` to skip), `GET /web/notes-meta?after=` (note properties for Bases views), `GET /web/versions?path=`,
 `GET /web/version?path=&id=` and `POST /web/reindex`, run inside the editor Worker. The root package stays
 dependency-free; the editor's browser libraries live in `web/package.json`.
 

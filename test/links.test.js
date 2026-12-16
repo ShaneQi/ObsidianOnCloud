@@ -167,3 +167,26 @@ test("web API move updates links too", async () => {
   assert.deepEqual(out.links_updated, [{ path: "Mon.md", links: 1 }]);
   assert.equal(await (await r2.get("Mon.md")).text(), "[[Roadmap]]");
 });
+
+test("web API notes-meta: front matter, tags and links of every note, in pages", async () => {
+  const { env, r2 } = setup();
+  await r2.device("A.md", "---\ntags: [x]\nrating: 5\n---\nBody #inline and [[B|bee]] ![[pic.png]] [m](Sub/C%20D.md#h)\n```\n#notatag [[NotALink]]\n```\n");
+  await r2.device("B.md", "no front matter");
+  await r2.device("pic.png", "PNG");
+  const get = async (after = 0) => (await handleWebApi(new Request(`https://web.example/web/notes-meta?after=${after}`), r2, null)).json();
+  assert.match((await get()).error, /isn't set up/);
+  const { SearchIndex } = await import("../src/search-index.js");
+  const index = new SearchIndex(env.SEARCH);
+  const notBuilt = await handleWebApi(new Request("https://web.example/web/notes-meta"), r2, index);
+  assert.equal(notBuilt.status, 409);
+  await reconcile(env);
+  const page = await (await handleWebApi(new Request("https://web.example/web/notes-meta"), r2, index)).json();
+  assert.equal(page.next, null);
+  const a = page.notes.find((n) => n.path === "A.md");
+  assert.equal(a.frontMatter, "tags: [x]\nrating: 5");
+  assert.deepEqual(a.tags, ["inline"]);
+  assert.deepEqual(a.links, ["B", "Sub/C D.md"]);
+  assert.deepEqual(a.embeds, ["pic.png"]);
+  assert.equal(page.notes.find((n) => n.path === "B.md").frontMatter, null);
+  assert.equal(page.notes.some((n) => n.path === "pic.png"), false);
+});
