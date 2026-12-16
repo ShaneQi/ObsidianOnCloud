@@ -4,7 +4,7 @@ import { UserError } from "./errors.js";
 import { DEFAULT_RULES_NOTE } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
-import { Vault, folderPrefix, newFilePath, normalizePath } from "./vault.js";
+import { RENAMED_NOTE, Vault, folderPrefix, newFilePath, normalizePath } from "./vault.js";
 
 // ---------- argument schemas and checks ----------
 
@@ -239,11 +239,15 @@ export const TOOLS = [
     },
     OVERWRITE,
     async ({ args, vault, settings }) => {
-      const current = await vault.stat(args.path);
-      const p = normalizePath(args.path);
+      let current = await vault.stat(args.path);
+      let p = normalizePath(args.path);
+      let renamed;
+      if (!current) {
+        ({ path: p, renamed_from: renamed } = newFilePath(p));
+        if (renamed) current = await vault.stat(p);
+      }
       if (current && !args.version) throw new UserError(`EXISTS: '${current.path}' already exists. Pass its version to replace it.`);
       if (!current && args.version) throw new UserError(`NOT_FOUND: '${p}' does not exist`);
-      if (!current) newFilePath(p);
       if (current && args.version !== current.version) throw new UserError(`CHANGED: '${current.path}' changed since version ${args.version}. Read it again.`);
       const minutes = args.expires_minutes ?? 15;
       const expiresAt = new Date(Date.now() + minutes * 60_000);
@@ -258,6 +262,7 @@ export const TOOLS = [
         curl: `curl --fail-with-body -T <file> '${url}'`,
         expires: expiresAt.toISOString(),
         max_bytes: MAX_UPLOAD_BYTES,
+        ...(renamed ? { renamed_from: renamed, note: RENAMED_NOTE } : {}),
       };
       return { summary: `Upload link for ${target}, valid for ${minutes} minute(s), one use`, data };
     }),

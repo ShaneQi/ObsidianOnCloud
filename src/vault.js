@@ -40,14 +40,16 @@ function visiblePath(input) {
   return path;
 }
 
-/** A path for a new file: visible, and creatable on every device. */
-export function newFilePath(input) {
-  const path = visiblePath(input);
-  if (isBadPath(path)) {
-    throw new UserError(`BAD_NAME: '${path}' can't be created on every device (names must not contain : * ? " < > | or end in a dot or space). Use '${safePath(path)}' instead.`);
-  }
-  return path;
+/**
+ * Where a new file at `path` goes: the path itself, or, if some device could
+ * not create that name (":" and the like), the same name with "-" for each bad
+ * character. `renamed_from` is set when the name changed.
+ */
+export function newFilePath(path) {
+  return isBadPath(path) ? { path: safePath(path), renamed_from: path } : { path, renamed_from: undefined };
 }
+
+export const RENAMED_NOTE = 'Renamed: names must not contain \\ : * ? " < > | or end in a dot or space, because some devices can\'t create them.';
 
 export const folderPrefix = (input) => (input == null || input.trim() === "" || input.trim() === "/" ? "" : `${visiblePath(input)}/`);
 
@@ -132,9 +134,14 @@ export class Vault {
    * bytes (Uint8Array, for write_file).
    */
   async write(input, content, version, dryRun = false) {
-    const path = visiblePath(input);
-    const current = await this.bucket.get(path);
-    if (!current) newFilePath(path);
+    let path = visiblePath(input);
+    let current = await this.bucket.get(path);
+    let renamed;
+    if (!current && isBadPath(path)) {
+      ({ path, renamed_from: renamed } = newFilePath(path));
+      current = await this.bucket.get(path);
+    }
+    const named = renamed ? { renamed_from: renamed, note: RENAMED_NOTE } : {};
     if (current) {
       if (!version) throw new UserError(`EXISTS: '${path}' already exists. Read it first and pass its version to replace it.`);
       if (version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
@@ -142,7 +149,7 @@ export class Vault {
       throw new UserError(`NOT_FOUND: '${path}' no longer exists`);
     }
     if (dryRun) {
-      return { dry_run: true, path, action: current ? "replace" : "create", size_before: current?.size ?? null, size_after: bytes(content) };
+      return { dry_run: true, path, action: current ? "replace" : "create", size_before: current?.size ?? null, size_after: bytes(content), ...named };
     }
     if (current) await this.backup(current, await current.arrayBuffer(), "write");
     const put = await this.bucket.put(path, content, {
@@ -153,7 +160,7 @@ export class Vault {
     if (!put) throw new UserError(`CHANGED: '${path}' changed while writing. Read it again.`);
     const text = typeof content === "string" ? content : isTextFile(path) ? new TextDecoder().decode(content) : null;
     await this.reindex((ix) => ix.upsert(info(put), text));
-    return { ...info(put), action: current ? "replaced" : "created" };
+    return { ...info(put), action: current ? "replaced" : "created", ...named };
   }
 
   /** Read-modify-write with a conditional put, retried if the file changes meanwhile. */
@@ -205,12 +212,13 @@ export class Vault {
 
   async move(fromInput, toInput, dryRun = false) {
     const from = visiblePath(fromInput);
-    const to = newFilePath(toInput);
+    const { path: to, renamed_from: renamed } = newFilePath(visiblePath(toInput));
+    const named = renamed ? { renamed_from: renamed, note: RENAMED_NOTE } : {};
     if (from === to) throw new UserError("INVALID_ARGUMENTS: from and to are the same");
     const src = await this.bucket.get(from);
     if (!src) throw new UserError(`NOT_FOUND: '${from}' does not exist`);
     if (await this.bucket.head(to)) throw new UserError(`EXISTS: '${to}' already exists`);
-    if (dryRun) return { dry_run: true, from, to, size: src.size };
+    if (dryRun) return { dry_run: true, from, to, size: src.size, ...named };
     const body = await src.arrayBuffer();
     const put = await this.bucket.put(to, body, { httpMetadata: src.httpMetadata, customMetadata: this.meta(src.customMetadata?.ctime) });
     await this.backup(src, body, "move");
@@ -219,7 +227,7 @@ export class Vault {
       await ix.remove(from);
       await ix.upsert(info(put), isTextFile(to) ? new TextDecoder().decode(body) : null);
     });
-    return { ...info(put), from };
+    return { ...info(put), from, ...named };
   }
 
   async delete(input, version, dryRun = false) {

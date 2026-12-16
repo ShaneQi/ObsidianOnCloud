@@ -126,7 +126,7 @@ test("findWork: a file with ':' is renamed first, then its companion moves", () 
   ]);
 });
 
-test("new files can't get names some devices refuse", async () => {
+test("new files and move targets with names some devices refuse get a safe name", async () => {
   const r2 = new FakeR2();
   const e = { ...ACCESS_ENV, VAULT: r2, ALLOW_WRITES: "true" };
   const call = async (name, args) => {
@@ -139,13 +139,17 @@ test("new files can't get names some devices refuse", async () => {
       e,
     );
     const r = (await res.json()).result;
-    return r.isError ? r.content[0].text : null;
+    assert.equal(r.isError, undefined, r.content[0].text);
+    return r.structuredContent;
   };
-  assert.match(await call("write_note", { path: "Lab/W:EGFR.pdf.md", content: "x" }), /^BAD_NAME: .*Use 'Lab\/W-EGFR.pdf.md'/);
-  assert.match(await call("create_upload_link", { path: "Lab/what?.pdf" }), /^BAD_NAME/);
-  await r2.device("Lab/W:EGFR.pdf", "pdf");
-  assert.match(await call("move_note", { from: "Lab/W:EGFR.pdf", to: "Lab/W*EGFR.pdf" }), /^BAD_NAME/);
-  assert.equal(await call("move_note", { from: "Lab/W:EGFR.pdf", to: "Lab/W-EGFR.pdf" }), null);
+  let out = await call("write_note", { path: "Lab/W:EGFR.pdf.md", content: "x" });
+  assert.deepEqual([out.path, out.renamed_from], ["Lab/W-EGFR.pdf.md", "Lab/W:EGFR.pdf.md"]);
+  out = await call("create_upload_link", { path: "Lab/what?.pdf" });
+  assert.deepEqual([out.path, out.renamed_from], ["Lab/what-.pdf", "Lab/what?.pdf"]);
+  await r2.device("Lab/A:B.pdf", "pdf");
+  out = await call("move_note", { from: "Lab/A:B.pdf", to: "Lab/A*B.pdf" });
+  assert.deepEqual([out.path, out.renamed_from], ["Lab/A-B.pdf", "Lab/A*B.pdf"]);
+  assert.equal(r2.objects.has("Lab/A:B.pdf"), false);
 });
 
 test("list_companion_work end to end: index, agent writes, rename, orphan", async () => {

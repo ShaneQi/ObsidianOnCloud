@@ -90,13 +90,18 @@ async function getFile(path) {
   return { etag, text: await res.text() };
 }
 
-/** Conditional write of text or a Blob: etag null means "create, must not exist". Returns the new etag. */
-async function putFile(path, text, etag) {
+/**
+ * Conditional write of text or a Blob: etag null means "create, must not exist".
+ * Returns the new etag. A new name some devices can't create (":" and the like)
+ * is saved by the server under a safe name: `onRenamed` gets that path.
+ */
+async function putFile(path, text, etag, onRenamed = null) {
   const headers = { "Content-Type": "application/octet-stream", "X-Mtime": String(Date.now() / 1000) };
   if (etag) headers["If-Match"] = `"${etag}"`;
   else headers["If-None-Match"] = "*";
   const out = await api("PUT", "/api/file", { params: { path }, body: text, headers });
-  upsertFile({ path, etag: out.etag, size: out.size, mtime: out.mtime });
+  upsertFile({ path: out.path ?? path, etag: out.etag, size: out.size, mtime: out.mtime });
+  if (out.renamed_from && out.path) onRenamed?.(out.path);
   return out.etag;
 }
 
@@ -601,7 +606,10 @@ async function newNote(suggested) {
   }
   try {
     await flush();
-    await putFile(path, "", null);
+    await putFile(path, "", null, (to) => {
+      toast(`Saved as “${to}”: names can't contain \\ : * ? " < > | on every device.`, 6000);
+      path = to;
+    });
     location.hash = linkHref(path);
     setMode(narrow.matches ? "edit" : state.mode === "preview" ? "split" : state.mode);
   } catch (e) {
@@ -619,12 +627,12 @@ async function renameOpen() {
   if (/\.md$/i.test(o.path) && !/\.[a-z0-9]+$/i.test(to)) to += ".md";
   try {
     await flush();
-    await api("POST", "/api/move", { body: JSON.stringify({ from: o.path, to }), headers: { "Content-Type": "application/json" } });
+    const moved = await api("POST", "/api/move", { body: JSON.stringify({ from: o.path, to }), headers: { "Content-Type": "application/json" } });
     clearDraft(o.path);
     state.open = null;
     await loadManifest();
-    location.hash = linkHref(to);
-    toast("Moved. Links to the old name were not updated.");
+    location.hash = linkHref(moved?.path ?? to);
+    toast(moved?.renamed_from ? `Moved to “${moved.path}”: names can't contain \\ : * ? " < > | on every device.` : "Moved. Links to the old name were not updated.", 6000);
   } catch (e) {
     showError(e, "Couldn't move");
   }
@@ -803,8 +811,9 @@ async function uploadFile(file, folder, name = file.name) {
     const path = joinPath(folder, `${stem}${n ? ` ${n}` : ""}${ext}`);
     if (state.byPath.has(path)) continue;
     try {
-      await putFile(path, file, null);
-      return path;
+      let saved = path;
+      await putFile(path, file, null, (to) => (saved = to));
+      return saved;
     } catch (e) {
       if (e.status !== 412) throw e; // 412: the name was taken meanwhile; try the next one
     }
