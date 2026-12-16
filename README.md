@@ -93,8 +93,8 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
   three Workers reads its own, so set it on all three to stop logging entirely.
 
 
-Every file that isn't a Markdown note (PDF, image, audio, Word, anything) gets a companion
-note next to it, named after the file's full name plus `.md` (`Scans/Report.pdf` ->
+Every file whose text the search index doesn't hold (anything but `.md`, `.txt` and `.canvas`:
+PDF, image, audio, Word...) gets a companion note next to it, named after the file's full name plus `.md` (`Scans/Report.pdf` ->
 `Scans/Report.pdf.md`), holding the file's text or a description, so search and agents can
 use it. The server finds the work and an agent does it:
 
@@ -118,6 +118,12 @@ use it. The server finds the work and an agent does it:
   calls the tool and works through the list with `read_file`, `write_note`, `move_note` and
   `replace_in_note`. Its own writes drop out of the list at once, so it pages by calling again.
   The rules note tells it to append a summary of every run to `Agents/Companion logs.md`.
+  Companions of `.txt`/`.canvas` files written before this rule are left alone (not listed,
+  not marked orphan).
+- Agents are told to use the companion instead of the file: the server instructions say so
+  (read `X.md` instead of `X` unless its `text:` is `none` or `described`, or the original is
+  needed), and `read_file` on a file with a companion names it in the result (`companion`:
+  path, `text:` value, and `current`, false when it was written for an older version).
 
 ## How it works
 

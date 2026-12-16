@@ -73,6 +73,7 @@ test("initialize returns instructions and a truthful title", async () => {
   const { body } = await rpc(env(), "initialize", { protocolVersion: "2025-03-26" });
   assert.equal(body.result.protocolVersion, "2025-03-26");
   assert.match(body.result.instructions, /read a note before changing it/i);
+  assert.match(body.result.instructions, /read its companion 'X\.md' instead of the file/);
   assert.match(body.result.serverInfo.title, /read and write/);
 });
 

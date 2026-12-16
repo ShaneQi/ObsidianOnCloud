@@ -1,7 +1,7 @@
 // The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
 // result formatting. Vault logic lives in vault.js.
 import { UserError } from "./errors.js";
-import { DEFAULT_RULES_NOTE } from "./companions.js";
+import { DEFAULT_RULES_NOTE, findCompanion } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
 import { RENAMED_NOTE, Vault, folderPrefix, newFilePath, normalizePath } from "./vault.js";
@@ -150,7 +150,7 @@ export const TOOLS = [
     }),
 
   tool("list_companion_work", "List companion note work",
-    "Companion notes: every file that isn't a Markdown note (PDF, image, audio, anything) gets a note named after the file " +
+    "Companion notes: every file whose text search doesn't index (anything but .md, .txt and .canvas: PDF, image, audio...) gets a note named after the file " +
     "plus '.md' ('Scans/Report.pdf' -> 'Scans/Report.pdf.md') holding its text or a description. This lists the companions to " +
     "create, update, move, or mark orphan, and returns the vault's rules note (`rules`) with them: follow those rules to do " +
     "each item, using read_file, read_note, write_note, replace_in_note and move_note. Items are in the order to do them. " +
@@ -204,7 +204,8 @@ export const TOOLS = [
 
   tool("read_file", "Read any file",
     `Get any file (image, PDF, audio, anything) at most ${MAX_FILE_BYTES / 1_000_000} MB. An image comes back as an image you can see; ` +
-    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file. Use read_note for Markdown text.",
+    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file, and `companion` when the file " +
+    "has a companion note ('X.pdf' -> 'X.pdf.md') holding its content. Use read_note for Markdown text.",
     { path }, READ,
     async ({ args, vault }) => {
       const f = await vault.readBytes(args.path);
@@ -214,7 +215,16 @@ export const TOOLS = [
       const block = IMAGE_TYPES.has(f.mimeType) && f.size <= MAX_IMAGE_BYTES
         ? { type: "image", data, mimeType: f.mimeType }
         : { type: "resource", resource: { uri: `obsidian-vault:///${f.path.split("/").map(encodeURIComponent).join("/")}`, mimeType: f.mimeType, blob: data } };
-      return { summary: `${f.path} (${f.mimeType}, ${f.size} bytes)`, data: meta, blocks: [block] };
+      const companion = await findCompanion(vault.bucket, f);
+      let summary = `${f.path} (${f.mimeType}, ${f.size} bytes)`;
+      if (companion) {
+        const hint = companion.text === "none" || companion.text === "described"
+          ? `it has no text from this file (text: ${companion.text}), only notes about it`
+          : "it holds this file's content; read it with read_note instead of this file unless you need the original";
+        summary += `. Companion note '${companion.path}': ${hint}.`;
+        if (!companion.current) summary += " It was written for an earlier version of this file, so it may be out of date.";
+      }
+      return { summary, data: companion ? { ...meta, companion } : meta, blocks: [block] };
     }),
 
   tool("write_file", "Create or replace any file",
