@@ -154,7 +154,8 @@ export const TOOLS = [
     "plus '.md' ('Scans/Report.pdf' -> 'Scans/Report.pdf.md') holding its text or a description. This lists the companions to " +
     "create, update, move, or mark orphan, and returns the vault's rules note (`rules`) with them: follow those rules to do " +
     "each item, using read_file, read_note, write_note, replace_in_note and move_note. Items are in the order to do them. " +
-    "The list is computed from the search index: your own changes through this server drop out at once, so call again for the next page " +
+    "Files come from a live listing of the vault and companion notes from the search index, so uploads show at once and your own " +
+    "changes through this server drop out at once: call again for the next page " +
     "until `total` is 0. Doesn't change anything.",
     {
       folder: opt(str("Only items whose file or note is in this folder", { maxLength: 512 })),
@@ -166,7 +167,7 @@ export const TOOLS = [
       const status = await vault.index.status();
       if (!status?.built) throw new UserError("NOT_READY: the search index hasn't covered the whole vault yet; call reindex_search until done, then try again");
       const prefix = folderPrefix(args.folder);
-      const all = (await vault.index.companionWork())
+      const all = (await vault.index.companionWork(vault.bucket))
         .filter((i) => !prefix || [i.file, i.note, i.to].some((p) => p && p.startsWith(prefix)));
       const counts = { move: 0, name_taken: 0, stale: 0, new: 0, orphan: 0 };
       for (const i of all) counts[i.type]++;
@@ -182,7 +183,7 @@ export const TOOLS = [
         index: { synced: status.synced, pending: status.pending },
       };
       if (!rulesNote) data.warning = `The rules note '${rulesPath}' does not exist; ask the user for the rules before doing any item.`;
-      if (status.pending) data.warning = [data.warning, `${status.pending} changed file(s) aren't indexed yet; call reindex_search first for an exact list.`].filter(Boolean).join(" ");
+      if (status.pending) data.warning = [data.warning, `${status.pending} changed file(s) aren't indexed yet, so companion notes edited outside this server may be missed; call reindex_search first for an exact list.`].filter(Boolean).join(" ");
       const parts = Object.entries(counts).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`);
       return {
         summary: all.length

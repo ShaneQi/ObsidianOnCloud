@@ -13,8 +13,9 @@
 //   orphan: false                    true once the file is gone (the note stays)
 //
 // The search index (search-index.js) parses that front matter whenever it
-// indexes a note, into the `companions` table, so the work list is two D1
-// queries: no file is read. Kept current by writes through the Workers at
+// indexes a note, into the `companions` table. The work list compares a live
+// listing of the bucket (the files, with their etags) against that table, so
+// no file is read. The table is kept current by writes through the Workers at
 // once and by the sync Worker's hourly cron for everything else.
 
 export const DEFAULT_RULES_NOTE = "Agents/Companion rules.md";

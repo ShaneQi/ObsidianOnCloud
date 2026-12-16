@@ -186,3 +186,39 @@ test("companions indexed before the table existed are backfilled", async () => {
   assert.equal((await ix.companionWork()).length, 0, "backfilled from the indexed text");
   assert.equal(env.SEARCH.sqlite.prepare("SELECT count(*) AS n FROM companions").get().n, 1);
 });
+
+test("files come from a live listing: uploads the index missed show as new at once", async () => {
+  const { r2, work, sync } = setup();
+  await r2.device("Health/a.pdf", "pdf a");
+  await r2.device("Health/a.pdf.md", note({ source: "Health/a.pdf", etag: r2.objects.get("Health/a.pdf").etag }));
+  await sync();
+  assert.equal((await work()).total, 0);
+  // Uploaded after the last cron run, and not through a Worker: not in the index.
+  await r2.device("Health/b.pdf", "pdf b");
+  await r2.device("Health/c.png", "png c");
+  const w = await work();
+  assert.deepEqual(w.items.map((i) => [i.type, i.file]), [["new", "Health/b.pdf"], ["new", "Health/c.png"]]);
+});
+
+test("a file deleted and uploaded again through /sync, right after a deploy added the companions table", async () => {
+  const { default: syncWorker } = await import("../src/sync-worker.js");
+  const { signToken } = await import("./helpers/access.js");
+  const SERVICE = await signToken({ email: undefined, common_name: "dev.access", sub: "" });
+  const { env, r2, work, sync } = setup();
+  const put = (path, body, headers) => syncWorker.fetch(new Request(`https://s.example/sync/file?path=${encodeURIComponent(path)}`, {
+    method: body === null ? "DELETE" : "PUT", body: body ?? undefined, headers: { "Cf-Access-Jwt-Assertion": SERVICE, ...headers },
+  }), env);
+  await r2.device("Scans/pet.pdf", "%PDF pet");
+  const etag = r2.objects.get("Scans/pet.pdf").etag;
+  await r2.device("Scans/pet.pdf.md", note({ source: "Scans/pet.pdf", etag }));
+  await sync();
+  // The new code is live but nothing has created its table yet (the first tool call then backfills it).
+  env.SEARCH.sqlite.exec("DROP TABLE companions; DELETE FROM meta WHERE key = 'companions_version'");
+  assert.equal((await put("Scans/pet.pdf", null, { "If-Match": etag })).status, 200);
+  assert.equal((await put("Scans/pet.pdf", "%PDF pet", { "If-None-Match": "*" })).status, 201);
+  assert.equal((await put("Scans/lab.pdf", "%PDF lab", { "If-None-Match": "*" })).status, 201);
+  const rows = env.SEARCH.sqlite.prepare("SELECT path FROM files WHERE path LIKE 'Scans/%.pdf' ORDER BY path").all().map((r) => r.path);
+  assert.deepEqual(rows, ["Scans/lab.pdf", "Scans/pet.pdf"], "the writes were indexed after creating the table");
+  const w = await work();
+  assert.deepEqual(w.items.map((i) => [i.type, i.file]), [["new", "Scans/lab.pdf"]], "pet.pdf is back with the same bytes: no orphan, nothing to do");
+});

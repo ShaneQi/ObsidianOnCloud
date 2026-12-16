@@ -104,24 +104,47 @@ export class SearchIndex {
       .bind(COMPANIONS_VERSION).run();
   }
 
-  /** The companion work list (companions.js findWork) from the index. */
-  async companionWork() {
+  /**
+   * The companion work list (companions.js findWork). The file side is a live
+   * listing of `bucket`, so a file uploaded a second ago is in it whether or
+   * not the index caught it; the note side is the `companions` table (front
+   * matter only lives in the index). Without a bucket, the index's `files`
+   * table stands in for the listing.
+   */
+  async companionWork(bucket) {
     await this.ensureSchema();
     await this.backfillCompanions();
-    const [{ results: files }, { results: companions }] = await this.db.batch([
-      this.db.prepare("SELECT path, etag FROM files"),
-      this.db.prepare("SELECT path, source, source_etag, orphan FROM companions"),
+    const [files, { results: companions }] = await Promise.all([
+      bucket
+        ? listVisible(bucket).then((objs) => objs.map((o) => ({ path: o.key, etag: o.etag })))
+        : this.db.prepare("SELECT path, etag FROM files").all().then((r) => r.results),
+      this.db.prepare("SELECT path, source, source_etag, orphan FROM companions").all(),
     ]);
     return findWork(files, companions.map((c) => ({ ...c, orphan: c.orphan === 1 })));
   }
 
+  /**
+   * Runs a write batch; if a table is missing (a Worker deployed with a new
+   * table, before any cron run or tool call created it), creates the schema
+   * and tries once more. Without this the whole batch rolls back silently.
+   */
+  async writeBatch(stmts) {
+    try {
+      await this.db.batch(stmts());
+    } catch (e) {
+      if (!/no such table/i.test(e?.message ?? "")) throw e;
+      await this.ensureSchema();
+      await this.db.batch(stmts());
+    }
+  }
+
   /** Index one file after this server wrote it. `text` is its content (string) or null. */
   async upsert(file, text) {
-    await this.db.batch(this.upsertStatements(file, text));
+    await this.writeBatch(() => this.upsertStatements(file, text));
   }
 
   async remove(path) {
-    await this.db.batch(this.removeStatements(path));
+    await this.writeBatch(() => this.removeStatements(path));
   }
 
   /**
@@ -241,7 +264,7 @@ export function parseQuery(query) {
 }
 
 /** Every visible file. Skips hidden top-level folders (.history/, .obsidian/) without listing them. */
-async function listVisible(bucket) {
+export async function listVisible(bucket) {
   const out = [];
   const walk = async (prefix, delimiter) => {
     let cursor;
