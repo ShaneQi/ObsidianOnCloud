@@ -64,6 +64,18 @@ export function fileType(path) {
   return type;
 }
 
+/**
+ * CSP for a raw vault file. Everything is sandboxed so an SVG or a mislabeled
+ * file can't run as a page on this origin, except PDF: Safari shows PDFs with
+ * a plugin, and both the sandbox and default-src 'none' (object-src) stop it,
+ * leaving an empty grey frame. A PDF served as application/pdf with nosniff is
+ * never parsed as HTML, so it only gets frame-ancestors.
+ */
+export function fileCsp(type) {
+  if (type === "application/pdf") return "frame-ancestors 'self'";
+  return "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
+}
+
 // The editor's own page: scripts and styles from this origin only (CodeMirror
 // adds inline styles), images also from the web, nothing may frame it.
 const PAGE_CSP = [
@@ -137,8 +149,9 @@ async function api(request, env, url, claims) {
   out.headers.set("Cache-Control", "no-store");
   if (url.pathname === "/api/file" && request.method === "GET" && res.ok) {
     // Raw vault files: shown in <img>/<audio>/<iframe>, never run as a page here.
-    out.headers.set("Content-Type", fileType(url.searchParams.get("path") ?? ""));
-    out.headers.set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    const type = fileType(url.searchParams.get("path") ?? "");
+    out.headers.set("Content-Type", type);
+    out.headers.set("Content-Security-Policy", fileCsp(type));
     out.headers.set("X-Content-Type-Options", "nosniff");
   }
   return out;
