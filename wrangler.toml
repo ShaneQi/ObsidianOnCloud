@@ -29,13 +29,8 @@ crons = []
 [observability]
 enabled = false
 
-# Set by every deploy: the web editor's address, so url fields are https links to
-# its /open page (tappable in the Claude app). Lands together with that page.
-[vars]
-WEB_URL = "https://obsidian-vault-web.shaneqi.com"
-
-# The other variables are managed in the Cloudflare dashboard, not here:
-# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ALLOW_WRITES, OBSIDIAN_VAULT.
+# Variables are managed in the Cloudflare dashboard, not here:
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ALLOW_WRITES, OBSIDIAN_VAULT, WEB_URL.
 # keep_bindings keeps them across deploys, so a deploy only replaces the code.
 [unsafe.metadata]
 keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]

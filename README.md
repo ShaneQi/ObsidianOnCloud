@@ -196,7 +196,7 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `CF_ACCESS_AUD` | (required) | The Access application's AUD tag (comma-separated for several) |
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `url` links that open each note in the Obsidian app |
-| `WEB_URL` | unset | The web editor's address, e.g. `https://obsidian-vault-web.shaneqi.com`. With it, `url` fields are https links to the editor's `/open` page (tappable in the Claude app), which forwards to `obsidian://open?...`; without it they are the `obsidian://` links themselves. Set in `wrangler.toml` `[vars]`, not the dashboard |
+| `WEB_URL` | unset | The web editor's address, e.g. `https://obsidian-vault-web.shaneqi.com`. With it, `url` fields are https links to the editor's `/open` page (tappable in the Claude app), which forwards to `obsidian://open?...`; without it they are the `obsidian://` links themselves |
 | `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
 | `INDEX_LOG` | on | `false` stops logging index events to `Agents/Index logs.md` (set it on each Worker) |
 
