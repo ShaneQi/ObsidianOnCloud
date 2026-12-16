@@ -12,7 +12,37 @@ const bool = (description) => opt({ type: "boolean", description });
 const path = str("Vault path with extension, e.g. 'Projects/Plan.md'", { maxLength: 512 });
 const version = str("The `version` from read_note; refused if the note changed since", { maxLength: 128 });
 const dryRun = bool("true: report what would change and write nothing");
+const MAX_FILE_BYTES = 25_000_000; // decoded; the base64 request stays well inside a Worker's 128 MB
+const MAX_BASE64 = Math.ceil(MAX_FILE_BYTES / 3) * 4;
 const content = str(`Full note text (at most ${MAX_CONTENT} characters)`, { maxLength: MAX_CONTENT });
+
+/** Decodes base64 (standard or URL-safe, padding optional) and refuses anything else. */
+export function encodeBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const MAX_IMAGE_BYTES = 5_000_000; // larger images come back as a file instead
+
+export function decodeBase64(input) {
+  if (/^sha256:[0-9a-f]{64}:\//i.test(input)) {
+    throw new UserError("UNFILLED_REFERENCE: base64Content holds a file reference that the app did not fill in, so nothing was written. Send the file's base64 instead.");
+  }
+  const b64 = input.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) throw new UserError("INVALID_ARGUMENTS: base64Content is not valid base64");
+  let bin;
+  try {
+    bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  } catch {
+    throw new UserError("INVALID_ARGUMENTS: base64Content is not valid base64");
+  }
+  if (bin.length > MAX_FILE_BYTES) throw new UserError(`TOO_LARGE: the file is over ${MAX_FILE_BYTES / 1_000_000} MB`);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
 function checkArgs(properties, args) {
   if (args === undefined || args === null) args = {};
@@ -128,6 +158,37 @@ export const TOOLS = [
       return { summary: r.dry_run ? `Would ${r.action} ${r.path}` : `${r.action === "created" ? "Created" : "Replaced"} ${r.path}`, data: r };
     }),
 
+  tool("read_file", "Read any file",
+    `Get any file (image, PDF, audio, anything) at most ${MAX_FILE_BYTES / 1_000_000} MB. An image comes back as an image you can see; ` +
+    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file. Use read_note for Markdown text.",
+    { path }, READ,
+    async ({ args, vault }) => {
+      const f = await vault.readBytes(args.path);
+      if (f.size > MAX_FILE_BYTES) throw new UserError(`TOO_LARGE: '${f.path}' is ${f.size} bytes, over ${MAX_FILE_BYTES / 1_000_000} MB; open it in the web editor instead`);
+      const { bytes, ...meta } = f;
+      const data = encodeBase64(bytes);
+      const block = IMAGE_TYPES.has(f.mimeType) && f.size <= MAX_IMAGE_BYTES
+        ? { type: "image", data, mimeType: f.mimeType }
+        : { type: "resource", resource: { uri: `obsidian-vault:///${f.path.split("/").map(encodeURIComponent).join("/")}`, mimeType: f.mimeType, blob: data } };
+      return { summary: `${f.path} (${f.mimeType}, ${f.size} bytes)`, data: meta, blocks: [block] };
+    }),
+
+  tool("write_file", "Create or replace any file",
+    // The first sentence offers file references in the same words the Claude
+    // app's Google Drive connector uses; the app may then fill in a file's
+    // bytes itself instead of the model typing out base64. A reference that
+    // arrives here unfilled is refused below.
+    "FILE REFERENCES: to upload a file you can read here, don't type its base64; set base64Content to a file reference, " +
+    "sha256:<64 lowercase hex>:<its absolute path, with / between folders>. The app fills in the file's content when the call runs. " +
+    `Create a file of any type (image, PDF, audio, anything) from base64 content, at most ${MAX_FILE_BYTES / 1_000_000} MB, or replace one: ` +
+    "replacing needs the `version` from read_file. Use write_note for Markdown text. The previous file is kept and can be restored.",
+    { path, base64Content: str(`The file's bytes, base64 encoded (at most ${MAX_FILE_BYTES / 1_000_000} MB decoded)`, { maxLength: MAX_BASE64 }), version: opt(version), dry_run: dryRun },
+    OVERWRITE,
+    async ({ args, vault }) => {
+      const r = await vault.write(args.path, decodeBase64(args.base64Content), args.version, args.dry_run);
+      return { summary: r.dry_run ? `Would ${r.action} ${r.path} (${r.size_after} bytes)` : `${r.action === "created" ? "Created" : "Replaced"} ${r.path} (${r.size} bytes)`, data: r };
+    }),
+
   tool("append_note", "Append to a note",
     "Add text to the end of an existing note, on a new line.",
     { path, text: str("Text to add", { maxLength: MAX_CONTENT }) }, WRITE,
@@ -225,11 +286,11 @@ export async function runTool(t, rawArgs, settings, stores) {
     if (t.write && !settings.allowWrites && !args.dry_run) {
       throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
     }
-    const { summary, data } = await t.run({ args, vault: new Vault(stores.bucket, undefined, stores.index) });
+    const { summary, data, blocks = [] } = await t.run({ args, vault: new Vault(stores.bucket, undefined, stores.index) });
     addUrls(data, settings.vaultName);
     console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
     return {
-      content: [{ type: "text", text: summary }, { type: "text", text: JSON.stringify(data, null, 2) }],
+      content: [{ type: "text", text: summary }, { type: "text", text: JSON.stringify(data, null, 2) }, ...blocks],
       structuredContent: data,
     };
   } catch (e) {
