@@ -76,12 +76,12 @@ export const companionPath = (file) => `${file}.md`;
  * the file needs none (search holds its text), or has no companion (no note at the name, a regular note
  * there, or one that describes another file).
  */
-export async function findCompanion(bucket, file) {
+export async function findCompanion(vault, file) {
   if (!needsCompanion(file.path)) return null;
   const path = companionPath(file.path);
-  const o = await bucket.get(path);
+  const o = await vault.readKey(path);
   if (!o) return null;
-  const text = await o.text();
+  const text = o.content;
   const c = companionInfo(path, text);
   if (!c || c.source !== file.path) return null;
   const fm = parseFrontMatter(text);

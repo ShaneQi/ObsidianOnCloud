@@ -10,6 +10,7 @@ import { handleMcp } from "./mcp.js";
 import { searchIndexFromEnv } from "./search-index.js";
 import { MIN_SECRET_LENGTH, validSecret } from "./upload-links.js";
 import { UPLOAD_PREFIX, handleUploadLink } from "./upload-route.js";
+import { isBucket } from "./vault.js";
 
 export class ConfigError extends Error {}
 
@@ -18,7 +19,7 @@ const unauthorized = () =>
 
 /** Validated settings from env; throws ConfigError with the exact problem. */
 export function settingsFrom(env) {
-  if (!env.VAULT || typeof env.VAULT.get !== "function") {
+  if (!isBucket(env.VAULT)) {
     throw new ConfigError("the VAULT R2 bucket binding is missing (see wrangler.toml)");
   }
   const writes = (env.ALLOW_WRITES ?? "false").trim().toLowerCase();

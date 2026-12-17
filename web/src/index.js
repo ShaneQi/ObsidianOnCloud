@@ -29,6 +29,7 @@ import { accessConfig, accessToken, verifyAccessJwt } from "../../src/access.js"
 import { contentType } from "../../src/content-types.js";
 import { searchIndexFromEnv } from "../../src/search-index.js";
 import { handleWebApi } from "../../src/web-api.js";
+import { isBucket } from "../../src/vault.js";
 
 const CSRF_HEADER = "X-Requested-With";
 const CSRF_VALUE = "vault-web";
@@ -129,7 +130,7 @@ async function api(request, env, url, claims) {
   if (Number(request.headers.get("Content-Length")) > MAX_UPLOAD_BYTES) {
     return text(`Files over ${MAX_UPLOAD_BYTES / 1_000_000} MB can't be uploaded here.\n`, 413);
   }
-  if (!env.VAULT || typeof env.VAULT.get !== "function") {
+  if (!isBucket(env.VAULT)) {
     return text("Server is missing the VAULT R2 bucket binding (see wrangler.toml).\n", 500);
   }
   const headers = new Headers();

@@ -27,16 +27,16 @@ export const MIN_SECRET_LENGTH = 32;
 // can already read the whole vault.
 export const KEY_OBJECT = ".vault-mcp/upload-link-key";
 
-/** LINK_SECRET if set, else the key stored in the bucket, made on first use. */
-export async function linkSecret(env) {
-  const configured = (env.LINK_SECRET ?? "").trim();
-  if (configured) return configured;
-  const stored = await env.VAULT.get(KEY_OBJECT);
-  if (stored) return (await stored.text()).trim();
+/** `configured` (LINK_SECRET) if set, else the key stored in the vault (a Vault), made on first use. */
+export async function linkSecret(configured, vault) {
+  const set = (configured ?? "").trim();
+  if (set) return set;
+  const stored = await vault.readInternal(KEY_OBJECT);
+  if (stored) return stored.content.trim();
   const fresh = b64url(crypto.getRandomValues(new Uint8Array(32)));
-  // Two first uses at once: only one put wins; both then read the winner.
-  await env.VAULT.put(KEY_OBJECT, fresh, { onlyIf: new Headers({ "If-None-Match": "*" }) });
-  return (await (await env.VAULT.get(KEY_OBJECT)).text()).trim();
+  // Two first uses at once: only one write wins; both then read the winner.
+  await vault.writeInternal(KEY_OBJECT, fresh, { etag: null });
+  return (await vault.readInternal(KEY_OBJECT)).content.trim();
 }
 export const validSecret = (secret) => typeof secret === "string" && secret.trim().length >= MIN_SECRET_LENGTH;
 

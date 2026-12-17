@@ -4,6 +4,7 @@ import mcpWorker from "../src/index.js";
 import syncWorker, { reconcile } from "../src/sync-worker.js";
 import { INDEX_LOG_PATH, IndexLog, MAX_CHARS, appendLines } from "../src/index-log.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
+import { Vault } from "../src/vault.js";
 import { FakeD1 } from "./helpers/fake-d1.js";
 import { ACCESS_ENV, TOKEN, signToken } from "./helpers/access.js";
 
@@ -90,7 +91,7 @@ test("failures and missing-table retries are logged; the write still succeeds", 
 
 test("concurrent appends all land", async () => {
   const r2 = new FakeR2();
-  const log = new IndexLog(r2, "t", { sleep: async () => {} });
+  const log = new IndexLog(new Vault(r2), "t", { sleep: async () => {} });
   // Interleave: every get happens before any put, so most puts lose the race and retry.
   await Promise.all(Array.from({ length: 5 }, (_, i) => log.write(`event ${i}`)));
   const text = new TextDecoder().decode(r2.objects.get(INDEX_LOG_PATH).bytes);

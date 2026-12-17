@@ -4,6 +4,7 @@ import worker from "../src/index.js";
 import syncWorker, { reconcile } from "../src/sync-worker.js";
 import { SearchIndex, parseQuery } from "../src/search-index.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
+import { Vault } from "../src/vault.js";
 import { FakeD1 } from "./helpers/fake-d1.js";
 import { ACCESS_ENV, TOKEN } from "./helpers/access.js";
 
@@ -151,10 +152,10 @@ test("a large first build takes several runs; search scans until it covers every
   const { env, r2, search } = setup();
   for (let i = 0; i < 5; i++) await r2.device(`N${i}.md`, `needle ${i}`);
   const index = new SearchIndex(env.SEARCH);
-  const first = await index.reconcile(env.VAULT, { maxFiles: 3 });
+  const first = await index.reconcile(new Vault(env.VAULT), { maxFiles: 3 });
   assert.deepEqual([first.indexed, first.pending], [3, 2]);
   assert.equal((await search("needle")).source, "scan");
-  const second = await index.reconcile(env.VAULT, { maxFiles: 3 });
+  const second = await index.reconcile(new Vault(env.VAULT), { maxFiles: 3 });
   assert.deepEqual([second.indexed, second.pending], [2, 0]);
   const r = await search("needle");
   assert.equal(r.source, "index");
@@ -162,7 +163,7 @@ test("a large first build takes several runs; search scans until it covers every
 
   // Later backlogs keep the index in use and are reported.
   for (let i = 5; i < 10; i++) await r2.device(`N${i}.md`, `needle ${i}`);
-  await index.reconcile(env.VAULT, { maxFiles: 3 });
+  await index.reconcile(new Vault(env.VAULT), { maxFiles: 3 });
   const later = await search("needle");
   assert.equal(later.source, "index");
   assert.equal(later.index.pending, 2);

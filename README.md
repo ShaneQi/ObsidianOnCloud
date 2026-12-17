@@ -394,8 +394,8 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/access.js` | Shared Access JWT verification (keep identical to the other repos) |
 | `src/mcp.js` | Stateless JSON-RPC: `initialize` (with instructions), `ping`, `tools/list`, `tools/call` |
 | `src/tools.js` | Tool definitions, argument checks, `ALLOW_WRITES`, results, per-call log line |
-| `src/vault.js` | R2 operations, version checks, `.history/` copies, search (index or scan) |
-| `src/sync.js` | Sync API for the ObsidianVaultSync plugin: manifest, conditional file read/write/delete |
+| `src/vault.js` | The only module that calls R2: reads, etag-checked writes and deletes, `.history/` copies, index updates, search (index or scan) |
+| `src/sync.js` | Sync API for the ObsidianVaultSync plugin: HTTP mapping onto Vault (manifest, conditional file read/write/delete) |
 | `src/search-index.js` | D1 schema, index updates, cron reconcile, FTS queries |
 | `src/reindex.js` | One rebuild batch, shared by the cron, `reindex_search`, `/sync/reindex` and the editor |
 | `src/index-log.js` | Appends index events to `Agents/Index logs.md` |

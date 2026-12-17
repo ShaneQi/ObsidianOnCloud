@@ -8,9 +8,14 @@
 // - Paths with a segment starting with "." are never synced. They are hidden
 //   here, and `.history/` holds our copies of earlier versions.
 // - `_remotely-save-metadata-on-remote.*` belongs to the plugin: hidden.
+//
+// This is the only module that calls the R2 binding. The MCP tools, the sync
+// API, the web editor, upload links, the cron, the search index and the index
+// log all go through a Vault, so every create, replace, move and delete keeps
+// its .history/ copy, checks its etag and updates the search index in one place
+// (#commit, move and #erase).
 import { UserError } from "./errors.js";
-import { contentType } from "./content-types.js";
-import { isTextFile, listVisible } from "./search-index.js";
+import { contentType, isTextFile } from "./content-types.js";
 import { INDEX_LOG_PATH } from "./index-log.js";
 import { isBadPath, safePath } from "./names.js";
 import { LINKING_FILE, linkTerms, makeResolver, rewriteFile } from "./links.js";
@@ -63,10 +68,52 @@ const MAX_LINK_SCAN = 300;
 
 const bytes = (s) => (typeof s === "string" ? new TextEncoder().encode(s).length : s.byteLength);
 
+/** The text to index for `content` written at `path`, or null for a file indexed by name only. */
+const indexText = (path, content) =>
+  typeof content === "string" ? content : isTextFile(path) ? new TextDecoder().decode(content) : null;
+
+/** Whether `b` looks like an R2 bucket binding (for the Workers' config checks). */
+export const isBucket = (b) => Boolean(b) && typeof b.get === "function";
+
+/**
+ * An etag condition that failed. `etag` is the file's current etag, or null
+ * when it doesn't exist; the sync API answers 412 with it.
+ */
+export class Conflict extends UserError {
+  constructor(path, etag, when = "since you read it") {
+    super(etag === null ? `NOT_FOUND: '${path}' no longer exists` : `CHANGED: '${path}' changed ${when}. Read it again.`);
+    this.etag = etag;
+  }
+}
+
+// Files the Workers keep for themselves: the index log (a visible note, see
+// index-log.js) and keys under .vault-mcp/. Only these take the internal
+// read and write, which skip .history/ and the index.
+const INTERNAL_PREFIX = ".vault-mcp/";
+const isInternal = (path) => path === INDEX_LOG_PATH || path.startsWith(INTERNAL_PREFIX);
+
+/** Every visible object. Skips hidden top-level folders (.history/, .obsidian/) without listing them. */
+async function listVisibleObjects(bucket) {
+  const out = [];
+  const walk = async (prefix, delimiter) => {
+    let cursor;
+    do {
+      const res = await bucket.list({ prefix, delimiter, cursor, limit: 1000 });
+      for (const o of res.objects) if (!o.key.endsWith("/") && !isHidden(o.key)) out.push(o);
+      for (const p of res.delimitedPrefixes ?? []) if (!isHidden(p.slice(0, -1))) await walk(p, undefined);
+      cursor = res.truncated ? res.cursor : undefined;
+    } while (cursor);
+  };
+  await walk("", "/");
+  return out;
+}
+
 export class Vault {
+  #bucket;
+
   /** `index`: an optional SearchIndex, updated after every change made here. */
   constructor(bucket, now = () => new Date(), index = null) {
-    this.bucket = bucket;
+    this.#bucket = bucket;
     this.now = now;
     this.index = index;
   }
@@ -84,9 +131,82 @@ export class Vault {
     }
   }
 
-  meta(ctime) {
-    const secs = (this.now().getTime() / 1000).toString();
+  /** Seconds, as a string, as Remotely Save stores `mtime`: `mtime` if given, else now. */
+  stamp(mtime) {
+    return mtime ?? (this.now().getTime() / 1000).toString();
+  }
+
+  /** Custom metadata for a write: `mtime` (default now) and `ctime` kept from the old file, else the mtime. */
+  meta(ctime, mtime) {
+    const secs = this.stamp(mtime);
     return { mtime: secs, ctime: ctime ?? secs };
+  }
+
+  /** Every visible file in the vault (search index, name fix, link updates). */
+  async listAll() {
+    return (await listVisibleObjects(this.#bucket)).map(info);
+  }
+
+  /**
+   * Every synced file for the sync API's manifest: path, etag, size and the
+   * device mtime (seconds), falling back to the upload time.
+   */
+  async manifest() {
+    const files = [];
+    let cursor;
+    do {
+      const res = await this.#bucket.list({ cursor, include: ["customMetadata"], limit: 1000 });
+      for (const o of res.objects) {
+        if (o.key.endsWith("/") || isHidden(o.key)) continue;
+        const mtime = Number(o.customMetadata?.mtime);
+        files.push({ path: o.key, etag: o.etag, size: o.size, mtime: Number.isFinite(mtime) ? mtime : o.uploaded.getTime() / 1000 });
+      }
+      cursor = res.truncated ? res.cursor : undefined;
+    } while (cursor);
+    return files;
+  }
+
+  /**
+   * The file stored at exactly `key` (a key from a listing or an already
+   * checked path), or null if there is none or the key is hidden. `as`:
+   * "text" or "bytes". `mtime` is the stored device mtime, else the upload time,
+   * in seconds, as a string.
+   */
+  async readKey(key, as = "text") {
+    if (typeof key !== "string" || !key || isHidden(key)) return null;
+    const o = await this.#bucket.get(key);
+    if (!o) return null;
+    return {
+      ...info(o),
+      mtime: o.customMetadata?.mtime ?? String(o.uploaded.getTime() / 1000),
+      content: as === "bytes" ? new Uint8Array(await o.arrayBuffer()) : await o.text(),
+    };
+  }
+
+  /**
+   * An internal file (the index log or a key under .vault-mcp/), or null.
+   * `ctime` comes back so a rewrite can keep it.
+   */
+  async readInternal(path) {
+    if (!isInternal(path)) throw new Error(`not an internal file: ${path}`);
+    const o = await this.#bucket.get(path);
+    return o ? { content: await o.text(), etag: o.etag, ctime: o.customMetadata?.ctime } : null;
+  }
+
+  /**
+   * Writes an internal file straight to R2: no .history/ copy and no index
+   * update, so the index log never logs its own writes. `etag`: the version
+   * to replace, or null to create (the path must be free). Null when that
+   * condition fails.
+   */
+  async writeInternal(path, content, { etag = null, mtime, ctime, contentType: type } = {}) {
+    if (!isInternal(path)) throw new Error(`not an internal file: ${path}`);
+    const put = await this.#bucket.put(path, content, {
+      ...(type ? { httpMetadata: { contentType: type } } : {}),
+      customMetadata: this.meta(ctime, mtime),
+      onlyIf: etag === null ? new Headers({ "If-None-Match": "*" }) : { etagMatches: etag },
+    });
+    return put ? info(put) : null;
   }
 
   /** Files (and immediate subfolders unless recursive) under a folder. */
@@ -96,7 +216,7 @@ export class Vault {
     const folders = new Set();
     let cursor;
     do {
-      const res = await this.bucket.list({ prefix, cursor, delimiter: recursive ? undefined : "/", limit: 1000 });
+      const res = await this.#bucket.list({ prefix, cursor, delimiter: recursive ? undefined : "/", limit: 1000 });
       for (const o of res.objects) if (!isHidden(o.key) && !o.key.endsWith("/")) files.push(info(o));
       for (const p of res.delimitedPrefixes ?? []) if (!isHidden(p.slice(0, -1))) folders.add(p);
       cursor = res.truncated ? res.cursor : undefined;
@@ -106,21 +226,21 @@ export class Vault {
 
   async read(input) {
     const path = visiblePath(input);
-    const o = await this.bucket.get(path);
+    const o = await this.#bucket.get(path);
     if (!o) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
     return { ...info(o), content: await o.text() };
   }
 
   /** Info about a file, or null if there is none. */
   async stat(input) {
-    const o = await this.bucket.head(visiblePath(input));
+    const o = await this.#bucket.head(visiblePath(input));
     return o ? info(o) : null;
   }
 
   /** The raw bytes of any file, with its info and stored content type. */
   async readBytes(input) {
     const path = visiblePath(input);
-    const o = await this.bucket.get(path);
+    const o = await this.#bucket.get(path);
     if (!o) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
     return { ...info(o), mimeType: contentType(path), bytes: new Uint8Array(await o.arrayBuffer()) };
   }
@@ -128,10 +248,29 @@ export class Vault {
   /** Copies the current object to .history/ before it changes. */
   async backup(o, body, reason) {
     const stamp = `${this.now().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}`;
-    await this.bucket.put(`${HISTORY_PREFIX}${o.key}/${stamp}`, body, {
+    await this.#bucket.put(`${HISTORY_PREFIX}${o.key}/${stamp}`, body, {
       httpMetadata: o.httpMetadata,
       customMetadata: { ...o.customMetadata, reason, version: o.etag },
     });
+  }
+
+  /**
+   * The one place a file is created or replaced: keeps `current` (if any) in
+   * .history/ labelled `reason` (`old`: its bytes or text), puts `content` on
+   * the etag condition (no current file: the path must still be free) and
+   * updates the search index. Null when the condition failed because someone
+   * wrote meanwhile. A change log would hook in beside the reindex.
+   */
+  async #commit(path, content, current, { reason, old, mtime, httpMetadata, text } = {}) {
+    if (current) await this.backup(current, old, reason);
+    const put = await this.#bucket.put(path, content, {
+      httpMetadata: httpMetadata ?? { contentType: contentType(path) },
+      customMetadata: this.meta(current?.customMetadata?.ctime, mtime),
+      onlyIf: current ? { etagMatches: current.etag } : new Headers({ "If-None-Match": "*" }),
+    });
+    if (!put) return null;
+    await this.reindex((ix) => ix.upsert(info(put), text !== undefined ? text : indexText(path, content)));
+    return put;
   }
 
   /**
@@ -141,11 +280,11 @@ export class Vault {
    */
   async write(input, content, version, dryRun = false) {
     let path = visiblePath(input);
-    let current = await this.bucket.get(path);
+    let current = await this.#bucket.get(path);
     let renamed;
     if (!current && isBadPath(path)) {
       ({ path, renamed_from: renamed } = newFilePath(path));
-      current = await this.bucket.get(path);
+      current = await this.#bucket.get(path);
     }
     const named = renamed ? { renamed_from: renamed, note: RENAMED_NOTE } : {};
     if (current) {
@@ -157,38 +296,66 @@ export class Vault {
     if (dryRun) {
       return { dry_run: true, path, action: current ? "replace" : "create", size_before: current?.size ?? null, size_after: bytes(content), ...named };
     }
-    if (current) await this.backup(current, await current.arrayBuffer(), "write");
-    const put = await this.bucket.put(path, content, {
-      httpMetadata: { contentType: contentType(path) },
-      customMetadata: this.meta(current?.customMetadata?.ctime),
-      onlyIf: current ? { etagMatches: current.etag } : undefined,
-    });
+    const put = await this.#commit(path, content, current, { reason: "write", old: current && (await current.arrayBuffer()) });
     if (!put) throw new UserError(`CHANGED: '${path}' changed while writing. Read it again.`);
-    const text = typeof content === "string" ? content : isTextFile(path) ? new TextDecoder().decode(content) : null;
-    await this.reindex((ix) => ix.upsert(info(put), text));
     return { ...info(put), action: current ? "replaced" : "created", ...named };
+  }
+
+  /**
+   * Creates or replaces a file on an etag condition (the sync API and upload
+   * links): `etag` is the version the caller last saw, or null to create (the
+   * path must be free). Throws Conflict, with the current etag, when the
+   * condition fails. `mtime` (seconds, as a string) is the device's
+   * modification time, default now; `reason` labels the .history/ copy.
+   * Returns the file's info, `mtime` as a number and whether it was created.
+   */
+  async writeIf(input, content, { etag = null, mtime, reason = "write" } = {}) {
+    const path = visiblePath(input);
+    const current = await this.#bucket.get(path);
+    if (etag === null ? current : current?.etag !== etag) throw new Conflict(path, current?.etag ?? null);
+    const secs = this.stamp(mtime);
+    const put = await this.#commit(path, content, current, { reason, mtime: secs, old: current && (await current.arrayBuffer()) });
+    if (!put) throw new Conflict(path, (await this.#bucket.head(path))?.etag ?? null, "while writing");
+    return { ...info(put), mtime: Number(secs), created: !current };
+  }
+
+  /**
+   * Creates a file whose name some devices can't create (":" from a Mac, for
+   * example) under a safe name instead: "-" for each bad character, then
+   * " 2", " 3"… if that is taken. Returns the file's info, `renamed_from`
+   * and `mtime` as a number; NO_FREE_NAME when 100 names are taken.
+   */
+  async createSafe(input, content, { mtime } = {}) {
+    const path = visiblePath(input);
+    const safe = safePath(path);
+    const dot = safe.lastIndexOf(".");
+    const [stem, ext] = dot > safe.lastIndexOf("/") + 1 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, ""];
+    const secs = this.stamp(mtime);
+    for (let n = 1; n <= 100; n++) {
+      const target = n === 1 ? safe : `${stem} ${n}${ext}`;
+      const put = await this.#commit(target, content, null, { mtime: secs });
+      if (put) return { ...info(put), renamed_from: path, mtime: Number(secs) }; // else taken: try the next number
+    }
+    throw new UserError(`NO_FREE_NAME: '${safe}' and 99 numbered names are taken`);
   }
 
   /** Read-modify-write with a conditional put, retried if the file changes meanwhile. */
   async modify(input, reason, fn, dryRun = false) {
     const path = visiblePath(input);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const current = await this.bucket.get(path);
+      const current = await this.#bucket.get(path);
       if (!current) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
       const before = await current.text();
       const { text: after, detail } = fn(before);
       if (dryRun) return { dry_run: true, path, size_before: current.size, size_after: bytes(after), ...detail };
       if (after === before) return { ...info(current), unchanged: true, ...detail };
-      await this.backup(current, before, reason);
-      const put = await this.bucket.put(path, after, {
+      const put = await this.#commit(path, after, current, {
+        reason,
+        old: before,
         httpMetadata: current.httpMetadata ?? { contentType: contentType(path) },
-        customMetadata: this.meta(current.customMetadata?.ctime),
-        onlyIf: { etagMatches: current.etag },
+        text: after,
       });
-      if (put) {
-        await this.reindex((ix) => ix.upsert(info(put), after));
-        return { ...info(put), ...detail };
-      }
+      if (put) return { ...info(put), ...detail };
     }
     throw new UserError(`CHANGED: '${path}' kept changing while writing; try again`);
   }
@@ -228,16 +395,16 @@ export class Vault {
     const { path: to, renamed_from: renamed } = newFilePath(visiblePath(toInput));
     const named = renamed ? { renamed_from: renamed, note: RENAMED_NOTE } : {};
     if (from === to) throw new UserError("INVALID_ARGUMENTS: from and to are the same");
-    const src = await this.bucket.get(from);
+    const src = await this.#bucket.get(from);
     if (!src) throw new UserError(`NOT_FOUND: '${from}' does not exist`);
-    if (await this.bucket.head(to)) throw new UserError(`EXISTS: '${to}' already exists`);
+    if (await this.#bucket.head(to)) throw new UserError(`EXISTS: '${to}' already exists`);
     const plan = updateLinks ? await this.linkPlan(from, to) : null;
     if (dryRun) {
       const out = { dry_run: true, from, to, size: src.size, ...named };
       if (plan) {
         const would = [];
         for (const p of plan.candidates) {
-          const o = await this.bucket.get(p);
+          const o = await this.#bucket.get(p);
           const r = o ? rewriteFile(p, await o.text(), plan.opts(p)) : { count: 0 };
           if (r.count) would.push({ path: p, links: r.count });
         }
@@ -247,9 +414,14 @@ export class Vault {
       return out;
     }
     const body = await src.arrayBuffer();
-    const put = await this.bucket.put(to, body, { httpMetadata: src.httpMetadata, customMetadata: this.meta(src.customMetadata?.ctime) });
+    const put = await this.#bucket.put(to, body, {
+      httpMetadata: src.httpMetadata,
+      customMetadata: this.meta(src.customMetadata?.ctime),
+      onlyIf: new Headers({ "If-None-Match": "*" }),
+    });
+    if (!put) throw new UserError(`EXISTS: '${to}' already exists`);
     await this.backup(src, body, "move");
-    await this.bucket.delete(from);
+    await this.#bucket.delete(from);
     await this.reindex(async (ix) => {
       await ix.remove(from);
       await ix.upsert(info(put), isTextFile(to) ? new TextDecoder().decode(body) : null);
@@ -290,7 +462,7 @@ export class Vault {
    * changed notes) and resolvers over the vault before and after.
    */
   async linkPlan(from, to) {
-    const files = (await listVisible(this.bucket)).map(info);
+    const files = await this.listAll();
     const paths = files.map((f) => f.path);
     const before = makeResolver(paths);
     const after = makeResolver([...paths.filter((p) => p !== from), to]);
@@ -314,15 +486,42 @@ export class Vault {
     return { candidates: candidates.sort(), opts, note };
   }
 
+  /**
+   * The one place a file is deleted: keeps `current` in .history/, labelled
+   * `reason`, deletes it and updates the index. R2's delete takes no etag
+   * condition, so the etag is checked once more right before the delete (a
+   * head, after the .history/ copy); a change in the moment between that check
+   * and the delete is the only window left. A change log would hook in beside
+   * the reindex.
+   */
+  async #erase(path, current, reason) {
+    await this.backup(current, await current.arrayBuffer(), reason);
+    const latest = await this.#bucket.head(path);
+    if (latest?.etag !== current.etag) throw new Conflict(path, latest?.etag ?? null, "while deleting");
+    await this.#bucket.delete(path);
+    await this.reindex((ix) => ix.remove(path));
+  }
+
+  /** Deletes a file (delete_note). With `version`, only if the file still has it. */
   async delete(input, version, dryRun = false) {
     const path = visiblePath(input);
-    const current = await this.bucket.get(path);
+    const current = await this.#bucket.get(path);
     if (!current) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
     if (version && version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
     if (dryRun) return { dry_run: true, path, size: current.size };
-    await this.backup(current, await current.arrayBuffer(), "delete");
-    await this.bucket.delete(path);
-    await this.reindex((ix) => ix.remove(path));
+    await this.#erase(path, current, "delete");
+    return { path, deleted: true };
+  }
+
+  /**
+   * Deletes a file only if it still has `etag` (the sync API). Throws
+   * Conflict, with the current etag or null, when it doesn't.
+   */
+  async deleteIf(input, etag, { reason = "delete" } = {}) {
+    const path = visiblePath(input);
+    const current = await this.#bucket.get(path);
+    if (!current || current.etag !== etag) throw new Conflict(path, current?.etag ?? null);
+    await this.#erase(path, current, reason);
     return { path, deleted: true };
   }
 
@@ -333,7 +532,7 @@ export class Vault {
     const out = [];
     let cursor;
     do {
-      const res = await this.bucket.list({ prefix, cursor, include: ["customMetadata"], limit: 1000 });
+      const res = await this.#bucket.list({ prefix, cursor, include: ["customMetadata"], limit: 1000 });
       for (const o of res.objects) {
         out.push({ id: o.key.slice(prefix.length), saved: o.uploaded.toISOString(), size: o.size, reason: o.customMetadata?.reason ?? null });
       }
@@ -346,7 +545,7 @@ export class Vault {
   async versionObject(input, id) {
     const path = visiblePath(input);
     if (typeof id !== "string" || !/^[0-9TZ-]+-[0-9a-f]{4}$/.test(id)) throw new UserError("INVALID_ARGUMENTS: id must come from list_note_versions");
-    const o = await this.bucket.get(`${HISTORY_PREFIX}${path}/${id}`);
+    const o = await this.#bucket.get(`${HISTORY_PREFIX}${path}/${id}`);
     if (!o) throw new UserError(`NOT_FOUND: version '${id}' of '${path}' does not exist`);
     return { path, o };
   }
@@ -362,15 +561,15 @@ export class Vault {
    */
   async restore(input, id, dryRun = false) {
     const { path, o } = await this.versionObject(input, id);
-    const current = await this.bucket.get(path);
+    const current = await this.#bucket.get(path);
     if (dryRun) return { dry_run: true, path, id, size_before: current?.size ?? null, size_after: o.size };
     const body = await o.arrayBuffer();
-    if (current) await this.backup(current, await current.arrayBuffer(), "restore");
-    const put = await this.bucket.put(path, body, {
+    const put = await this.#commit(path, body, current, {
+      reason: "restore",
+      old: current && (await current.arrayBuffer()),
       httpMetadata: o.httpMetadata?.contentType ? o.httpMetadata : { contentType: contentType(path) },
-      customMetadata: this.meta(current?.customMetadata?.ctime),
     });
-    await this.reindex((ix) => ix.upsert(info(put), isTextFile(path) ? new TextDecoder().decode(body) : null));
+    if (!put) throw new UserError(`CHANGED: '${path}' changed while restoring. Try again.`);
     return { ...info(put), restored: id };
   }
 
@@ -406,7 +605,7 @@ export class Vault {
       .slice(0, maxScan);
     for (let i = 0; i < notes.length && results.length < limit; i += 25) {
       const batch = await Promise.all(
-        notes.slice(i, i + 25).map(async (f) => ({ path: f.path, text: (await (await this.bucket.get(f.path))?.text()) ?? "" })),
+        notes.slice(i, i + 25).map(async (f) => ({ path: f.path, text: (await (await this.#bucket.get(f.path))?.text()) ?? "" })),
       );
       for (const { path, text } of batch) {
         const at = text.toLowerCase().indexOf(q);

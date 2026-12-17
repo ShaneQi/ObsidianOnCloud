@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/sync-worker.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
+import { Vault } from "../src/vault.js";
 import { ACCESS_ENV, TOKEN, signToken } from "./helpers/access.js";
 
 // What Access issues for a service token: no email, common_name = client id.
@@ -122,7 +123,7 @@ test("sync writes and deletes update the search index at once", async () => {
   const { SearchIndex } = await import("../src/search-index.js");
   const e = env({ SEARCH: new FakeD1() });
   const index = new SearchIndex(e.SEARCH);
-  await index.reconcile(e.VAULT); // empty vault: index ready
+  await index.reconcile(new Vault(e.VAULT)); // empty vault: index ready
   const { data } = await req(e, "PUT", file("Zoo.md"), { body: "an okapi appears", headers: { "If-None-Match": "*" } });
   assert.deepEqual((await index.search("okapi", "", 10)).map((r) => r.path), ["Zoo.md"]);
   await req(e, "DELETE", file("Zoo.md"), { headers: { "If-Match": data.etag } });
