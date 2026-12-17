@@ -1,8 +1,8 @@
 // Companion notes: every vault file whose text the search index doesn't hold
 // (PDF, image, audio, anything but .md/.txt/.canvas, see content-types.js
 // isTextFile) gets a note next to it named after the file's full name
-// plus ".md" ("Scans/Report.pdf" -> "Scans/Report.pdf.md"). The note holds the
-// file's text or a description of it, so search and agents can use it.
+// plus ".comp.md" ("Scans/Report.pdf" -> "Scans/Report.pdf.comp.md"). The note
+// holds the file's text or a description of it, so search and agents can use it.
 //
 // This file works out what needs doing, from a listing of the vault and the
 // front matter of the companion notes. A companion is marked in its front
@@ -58,24 +58,43 @@ export function companionInfo(path, text) {
   const fm = parseFrontMatter(text);
   if (!fm || !truthy(fm.companion)) return null;
   return {
-    source: linkTarget(fm.source) || path.slice(0, -3),
+    source: linkTarget(fm.source) || sourceByName(path),
     source_etag: (fm.source_etag ?? "").trim(),
     orphan: truthy(fm.orphan),
   };
 }
 
-export const companionPath = (file) => `${file}.md`;
+export const SUFFIX = ".comp.md";
+export const companionPath = (file) => `${file}${SUFFIX}`;
 
 const hasExtension = (path) => /\.[^./]+$/.test(path);
 
+/** "Scan.pdf.comp.md" -> "Scan.pdf"; for an older name, the note's name without ".md". */
+const sourceByName = (path) => (path.endsWith(SUFFIX) ? path.slice(0, -SUFFIX.length) : path.slice(0, -3));
+
+/** Whether a path has a companion's name: "<file>.comp.md", where <file> would need a companion. */
+export const isCompanionName = (path) => {
+  if (!path.endsWith(SUFFIX)) return false;
+  const file = path.slice(0, -SUFFIX.length);
+  const name = file.slice(file.lastIndexOf("/") + 1);
+  return hasExtension(name) && !name.startsWith(".") && needsCompanion(file);
+};
+
 /**
  * Notes that might be companions, from a listing of the vault, so only those
- * are ever read: "<file>.md" where <file> would need a companion
- * ("Scan.pdf.md"), and a note named like a non-text file without its
- * extension ("Scan.md" next to "Scan.pdf", the naming before the ".md" rule).
- * A companion renamed to anything else is no longer found and is left alone.
+ * are ever read. A companion has one name, "<file>.comp.md". A note named any
+ * other way is not a companion, even with `companion: true`.
+ *
+ * Until the old companions are renamed, two older names are read too, only so
+ * they can be moved to "<file>.comp.md": "<file>.md" ("Scan.pdf.md") and
+ * "Scan.md" next to "Scan.pdf". `legacy: false` leaves them out. Once a run has
+ * moved them all, LEGACY_NAMES can be turned off.
  */
-export function candidateNotes(paths) {
+export const LEGACY_NAMES = true;
+
+export function candidateNotes(paths, { legacy = LEGACY_NAMES } = {}) {
+  const strict = paths.filter(isCompanionName);
+  if (!legacy) return strict;
   const stems = new Set();
   for (const p of paths) {
     if (!needsCompanion(p) || !hasExtension(p)) continue;
@@ -84,7 +103,8 @@ export function candidateNotes(paths) {
     if (dot > slash + 1) stems.add(p.slice(0, dot));
   }
   return paths.filter((p) => {
-    if (!isNote(p)) return false;
+    if (isCompanionName(p)) return true;
+    if (!isNote(p) || p.endsWith(SUFFIX)) return false;
     const stem = p.slice(0, -3);
     return (hasExtension(stem) && needsCompanion(stem)) || stems.has(stem);
   });
@@ -97,7 +117,7 @@ const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
  * visible file); `companions`: [{ path, source, source_etag, orphan }].
  * Item types, in the order an agent should do them:
  * - move: a companion is at the wrong path (its file was renamed or moved, or
- *   it was named before the "<file>.md" rule). Move the note to `to`.
+ *   it has an older name: "<file>.md" or "Scan.md"). Move the note to `to`.
  * - name_taken: a regular (non-companion) note holds the companion's name.
  * - stale: the file changed since the note was written (or came back after
  *   being marked orphan).

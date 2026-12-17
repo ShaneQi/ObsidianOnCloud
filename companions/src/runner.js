@@ -14,7 +14,7 @@
 import { UserError } from "../../src/errors.js";
 import { Conflict, normalizePath } from "../../src/vault.js";
 import { NoteCache } from "./cache.js";
-import { candidateNotes, companionInfo, companionPath, findWork, needsCompanion, parseFrontMatter } from "./work.js";
+import { SUFFIX, candidateNotes, companionInfo, companionPath, findWork, needsCompanion, parseFrontMatter } from "./work.js";
 
 export const MAX_READS = 300; // candidate notes read per call; the rest wait for the next call
 export const MAX_ROUTINE = 30; // moves, renames and orphan marks per call (each a dozen or so subrequests)
@@ -151,9 +151,9 @@ export class Companions {
     return done;
   }
 
-  /** "Docs/plan.docx.md" -> "Docs/plan.docx (note).md", then " (note) 2.md" and so on, the first that's free. */
+  /** "Docs/plan.docx.comp.md" -> "Docs/plan.docx (note).md", then " (note) 2.md" and so on, the first that's free. */
   async freeName(note) {
-    const stem = note.slice(0, -3);
+    const stem = note.endsWith(SUFFIX) ? note.slice(0, -SUFFIX.length) : note.slice(0, -3);
     for (let n = 1; n <= 100; n++) {
       const to = `${stem} (note)${n === 1 ? "" : ` ${n}`}.md`;
       if (!(await this.vault.stat(to))) return to;

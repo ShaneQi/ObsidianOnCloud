@@ -141,8 +141,9 @@ rebuild the index.
 
 Every file whose text the search index doesn't hold (anything but `.md`, `.txt` and `.canvas`:
 PDF, image, audio, Word...) gets a companion note next to it, named after the file's full name
-plus `.md` (`Scans/Report.pdf` -> `Scans/Report.pdf.md`), holding the file's text or a
-description, so search can find it. This is the job of its own Worker, `obsidian-vault-companions`
+plus `.comp.md` (`Scans/Report.pdf` -> `Scans/Report.pdf.comp.md`), holding the file's text or a
+description, so search can find it. That is the only name a companion has: a note named any other
+way is not a companion, even with `companion: true`. This is the job of its own Worker, `obsidian-vault-companions`
 ([`companions/`](companions/)), not of the MCP, sync or web Workers, which know nothing about
 companions.
 
@@ -157,14 +158,14 @@ companions.
   in the vault. The Worker writes the note itself: the path, the front matter, the embed line
   and the `## My notes` section it keeps. How to write a companion lives in the code
   ([`companions/src/tools.js`](companions/src/tools.js)), not in a vault note.
-- Each `get_companion_work` call lists the bucket (path + etag) and reads only the notes that
-  could be companions and changed since the last call (`candidateNotes` in
+- Each `get_companion_work` call lists the bucket (path + etag) and reads only the `.comp.md`
+  notes that changed since the last call (`candidateNotes` in
   [`companions/src/work.js`](companions/src/work.js)). What it has read is kept in the Worker's
   own D1 database `obsidian-vault-companions` (table `notes`, created on first use; deleting it
   only costs one slower call). Until every such note has been read (at most 300 a call), it
   returns no items and says how many are left.
 - It sorts the work into **move** (a companion at the wrong path: its file was renamed or moved,
-  found by the same etag, or it was named before the `<file>.md` rule), **name_taken** (a regular
+  found by the same etag, or it has an older name), **name_taken** (a regular
   note already holds the name), **stale** (the file changed, or came back after being marked
   orphan), **new** (no companion) and **orphan** (the file is gone). Moves, renaming a regular
   note out of the way (`X (note).md`) and orphan marks need no judgement, so the Worker does them
@@ -172,6 +173,10 @@ companions.
 - Every write goes through `src/vault.js`, so it gets a `.history/` copy, a search index update
   and a change log row with source `companion`, which takes the place of a run log note.
 - Companions of `.txt`/`.canvas` files written before that rule are left alone.
+- Older companions are named `<file>.md` (`Scan.pdf.md`) or `Scan.md` next to `Scan.pdf`.
+  Until those are renamed, notes with those names are read too, and companions among them are
+  moved to `<file>.comp.md` like any other move (links to them follow). Once a run has moved them
+  all, set `LEGACY_NAMES` in `companions/src/work.js` to `false`.
 - The search index used to keep a `companions` table for the old `list_companion_work` tool; it
   now drops that table.
 

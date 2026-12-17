@@ -71,8 +71,8 @@ test("new files: list, read, write, and the list empties", async () => {
 
   const wrote = await call("write_companion", { file: "Health/scan.pdf", etag: pdf.etag, text: "extracted", content: "> Text of the scan.\n\nHello." });
   assert.equal(wrote.error, null, wrote.error);
-  assert.deepEqual(wrote.out, { note: "Health/scan.pdf.md", file: "Health/scan.pdf", action: "created", text: "extracted" });
-  assert.equal(await text("Health/scan.pdf.md"), [
+  assert.deepEqual(wrote.out, { note: "Health/scan.pdf.comp.md", file: "Health/scan.pdf", action: "created", text: "extracted" });
+  assert.equal(await text("Health/scan.pdf.comp.md"), [
     "---", "companion: true", 'source: "[[Health/scan.pdf]]"', `source_etag: ${pdf.etag}`, "orphan: false", "text: extracted", "---",
     "![[Health/scan.pdf]]", "", "> Text of the scan.\n\nHello.", "",
   ].join("\n"));
@@ -82,9 +82,9 @@ test("new files: list, read, write, and the list empties", async () => {
   assert.deepEqual(w.items.map((i) => i.file), ["photo.png"]);
 
   const { changes } = await new ChangeLog(env.SEARCH).list({ source: "companion" });
-  assert.deepEqual(changes.map((c) => [c.op, c.path, c.reason]), [["create", "Health/scan.pdf.md", "companion"]]);
+  assert.deepEqual(changes.map((c) => [c.op, c.path, c.reason]), [["create", "Health/scan.pdf.comp.md", "companion"]]);
   const hits = await new SearchIndex(env.SEARCH).search("Hello", "", 10);
-  assert.ok(JSON.stringify(hits).includes("Health/scan.pdf.md"), "the companion is in the search index");
+  assert.ok(JSON.stringify(hits).includes("Health/scan.pdf.comp.md"), "the companion is in the search index");
 });
 
 test("a changed file is stale; the rewrite keeps My notes", async () => {
@@ -92,14 +92,14 @@ test("a changed file is stale; the rewrite keeps My notes", async () => {
   await r2.device("r.pdf", "v1");
   let [item] = (await work()).items;
   await call("write_companion", { file: "r.pdf", etag: item.etag, text: "extracted", content: "old text" });
-  await r2.put("r.pdf.md", `${await text("r.pdf.md")}\n## My notes\nMine, keep this.\n`);
+  await r2.put("r.pdf.comp.md", `${await text("r.pdf.comp.md")}\n## My notes\nMine, keep this.\n`);
   await r2.device("r.pdf", "v2");
   [item] = (await work()).items;
   assert.equal(item.type, "stale");
   assert.match((await call("write_companion", { file: "r.pdf", etag: "wrong", text: "extracted", content: "x" })).error, /^CHANGED/);
   const r = await call("write_companion", { file: "r.pdf", etag: item.etag, text: "extracted", content: "new text" });
   assert.equal(r.out.action, "updated");
-  const t = await text("r.pdf.md");
+  const t = await text("r.pdf.comp.md");
   assert.match(t, new RegExp(`source_etag: ${item.etag}`));
   assert.match(t, /new text\n\n## My notes\nMine, keep this\.\n$/);
   assert.doesNotMatch(t, /old text/);
@@ -116,26 +116,43 @@ test("moves, orphan marks and regular notes in the way are done without the agen
   await r2.device("Folder/new name.pdf", "same bytes");
   await r2.delete("gone.png");
   await r2.device("plan.docx", "docx");
-  await r2.device("plan.docx.md", "my own note about the plan");
+  await r2.device("plan.docx.comp.md", "my own note about the plan");
 
   const w = await work();
-  assert.deepEqual(w.done.moved, [{ from: "old name.pdf.md", to: "Folder/new name.pdf.md", file: "Folder/new name.pdf" }]);
-  assert.deepEqual(w.done.orphaned, [{ note: "gone.png.md", file: "gone.png" }]);
-  assert.deepEqual(w.done.renamed, [{ from: "plan.docx.md", to: "plan.docx (note).md" }]);
+  assert.deepEqual(w.done.moved, [{ from: "old name.pdf.comp.md", to: "Folder/new name.pdf.comp.md", file: "Folder/new name.pdf" }]);
+  assert.deepEqual(w.done.orphaned, [{ note: "gone.png.comp.md", file: "gone.png" }]);
+  assert.deepEqual(w.done.renamed, [{ from: "plan.docx.comp.md", to: "plan.docx (note).md" }]);
   assert.deepEqual(w.done.failed, []);
   assert.deepEqual(w.items.map((i) => [i.type, i.file]), [["new", "plan.docx"]]);
 
-  const moved = await text("Folder/new name.pdf.md");
+  const moved = await text("Folder/new name.pdf.comp.md");
   assert.match(moved, /source: "\[\[Folder\/new name\.pdf\]\]"/);
   assert.match(moved, /^!\[\[Folder\/new name\.pdf\]\]$/m);
   assert.match(moved, /About old name\.pdf/);
-  assert.equal(r2.objects.has("old name.pdf.md"), false);
-  assert.match(await text("gone.png.md"), /orphan: true/);
+  assert.equal(r2.objects.has("old name.pdf.comp.md"), false);
+  assert.match(await text("gone.png.comp.md"), /orphan: true/);
   assert.equal(await text("plan.docx (note).md"), "my own note about the plan");
 
   const again = await work();
   assert.equal(again.done, undefined, "nothing routine left");
   assert.equal(again.total, 1);
+});
+
+test("companions with an older name are moved to <file>.comp.md", async () => {
+  const { r2, work, text } = setup();
+  await r2.device("a.pdf", "pdf");
+  await r2.device("a.pdf.md", "---\ncompanion: true\nsource: \"[[a.pdf]]\"\nsource_etag: x\n---\nOld text.");
+  await r2.device("b.png", "png");
+  await r2.device("b.md", "---\ncompanion: true\nsource: \"[[b.png]]\"\n---\nAbout b.");
+  await r2.device("Meeting 2.5.md", "a regular note");
+  await r2.device("links.md", "See [[a.pdf.md]].");
+  const w = await work();
+  assert.deepEqual(w.done.moved.map((m) => [m.from, m.to]).sort(), [["a.pdf.md", "a.pdf.comp.md"], ["b.md", "b.png.comp.md"]]);
+  assert.match(await text("a.pdf.comp.md"), /Old text\./);
+  assert.equal(r2.objects.has("a.pdf.md"), false);
+  assert.equal(await text("links.md"), "See [[a.pdf.comp.md]].", "links to the old name follow the move");
+  assert.equal(await text("Meeting 2.5.md"), "a regular note");
+  assert.deepEqual(w.items.map((i) => [i.type, i.file]).sort(), [["stale", "a.pdf"], ["stale", "b.png"]], "old versions, so both are rewritten");
 });
 
 test("what the agent sends is checked", async () => {
@@ -150,12 +167,12 @@ test("what the agent sends is checked", async () => {
   assert.match((await call("write_companion", { file: "x.pdf" })).error, /required/);
   const ok = await send({ text: "none", content: "![[x.pdf]]\n> Nothing.\n\n## Why there is no text\nEncrypted." });
   assert.equal(ok.error, null, ok.error);
-  assert.equal((await r2.get("x.pdf.md").then((o) => o.text())).match(/!\[\[x\.pdf\]\]/g).length, 1, "the agent's embed line isn't doubled");
+  assert.equal((await r2.get("x.pdf.comp.md").then((o) => o.text())).match(/!\[\[x\.pdf\]\]/g).length, 1, "the agent's embed line isn't doubled");
 });
 
 test("with many notes unread, no list until they are all read", async () => {
   const { r2, work } = setup();
-  for (let n = 0; n <= MAX_READS; n++) await r2.device(`f${n}.png.md`, "---\ncompanion: true\n---\nx");
+  for (let n = 0; n <= MAX_READS; n++) await r2.device(`f${n}.png.comp.md`, "---\ncompanion: true\n---\nx");
   const first = await work();
   assert.equal(first.total, null);
   assert.equal(first.pending, 1);
