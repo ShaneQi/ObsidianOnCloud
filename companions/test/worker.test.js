@@ -36,12 +36,12 @@ function setup(extra = {}) {
   return { env, r2: env.VAULT, rpc, call, work, text, etag };
 }
 
-test("four tools, and Access in front of them", async () => {
+test("five tools, and Access in front of them", async () => {
   const { rpc } = setup();
   const init = await (await rpc("initialize", { protocolVersion: "2025-06-18" })).json();
-  assert.match(init.result.instructions, /get_companion_work/);
+  assert.match(init.result.instructions, /Call start first/);
   const list = await (await rpc("tools/list", {})).json();
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["get_companion_work", "read_companion_source", "write_companion", "list_companion_logs"]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["start", "get_companion_work", "read_companion_source", "write_companion", "list_companion_logs"]);
   assert.equal((await rpc("tools/list", {}, {})).status, 401, "no Access token");
   const bare = setup({ COMPANIONS: undefined });
   assert.equal((await bare.rpc("tools/list", {})).status, 500, "missing COMPANIONS binding");
@@ -234,4 +234,17 @@ test("log rows older than 90 days are deleted", async () => {
   await work();
   const { logs } = await new CompanionLog(env.COMPANIONS).list();
   assert.deepEqual(logs.map((l) => l.detail), ["0 to write", "not so long ago"]);
+});
+
+test("start gives an agent with no context the whole run", async () => {
+  const { call } = setup();
+  const r = await call("start");
+  assert.equal(r.error, null, r.error);
+  const text = r.content[0].text;
+  for (const want of [/get_companion_work/, /read_companion_source/, /write_companion/, /until `total` is 0/, /- new: No companion yet/, /- stale: The file changed/, /Why there is no text/, /short summary/]) {
+    assert.match(text, want);
+  }
+  assert.deepEqual(r.out, { next: "get_companion_work" });
+  const { logs } = (await call("list_companion_logs")).out;
+  assert.deepEqual(logs.map((l) => l.op), ["start"]);
 });
