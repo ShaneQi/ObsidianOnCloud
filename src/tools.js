@@ -93,7 +93,8 @@ const tool = (name, title, description, properties, annotations, run) => ({
 
 export const TOOLS = [
   tool("list_notes", "List notes",
-    "List the files and subfolders of a vault folder (the root by default). Hidden files and folders (starting with '.') are left out.",
+    "List the files and subfolders of a vault folder (the root by default). Hidden files and folders (starting with '.') are left out. " +
+    "A note 'X.comp.md' beside a file 'X' is that file's companion: its text or a description.",
     { folder: opt(str("Folder path, e.g. 'Projects'; omit for the root", { maxLength: 512 })), recursive: bool("Include files in all subfolders") },
     READ,
     async ({ args, vault }) => {
@@ -116,7 +117,8 @@ export const TOOLS = [
     "Find notes whose path or text contains every word of the query (case-insensitive substring match, " +
     "not a regex; put \"quotes\" around a phrase). Searches the whole vault through an index; edits synced by " +
     "the Vault Merge Sync plugin are found at once, others within about an hour; best matches first. Results have a snippet around the first word. " +
-    "If `source` is 'scan', the index isn't ready and only the most recently changed notes were searched.",
+    "If `source` is 'scan', the index isn't ready and only the most recently changed notes were searched. " +
+    "The text of a PDF, image or other file 'X' is found through its companion note 'X.comp.md', when it has one.",
     {
       query: str("Words to look for; \"quoted phrase\" for exact text", { maxLength: 200 }),
       folder: opt(str("Only search this folder", { maxLength: 512 })),
@@ -160,7 +162,8 @@ export const TOOLS = [
 
   tool("read_file", "Read any file",
     `Get any file (image, PDF, audio, anything) at most ${MAX_FILE_BYTES / 1_000_000} MB. An image comes back as an image you can see; ` +
-    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file. Use read_note for Markdown text.",
+    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file. Use read_note for Markdown text. " +
+    "A file 'X' may have a companion note 'X.comp.md' with its text or a description: read that with read_note first, and read the file when you need the original.",
     { path }, READ,
     async ({ args, vault }) => {
       const f = await vault.readBytes(args.path);

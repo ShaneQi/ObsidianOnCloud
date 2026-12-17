@@ -36,12 +36,12 @@ function setup(extra = {}) {
   return { env, r2: env.VAULT, rpc, call, work, text, etag };
 }
 
-test("three tools, and Access in front of them", async () => {
+test("four tools, and Access in front of them", async () => {
   const { rpc } = setup();
   const init = await (await rpc("initialize", { protocolVersion: "2025-06-18" })).json();
   assert.match(init.result.instructions, /get_companion_work/);
   const list = await (await rpc("tools/list", {})).json();
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["get_companion_work", "read_companion_source", "write_companion"]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["get_companion_work", "read_companion_source", "write_companion", "list_companion_logs"]);
   assert.equal((await rpc("tools/list", {}, {})).status, 401, "no Access token");
   const bare = setup({ COMPANIONS: undefined });
   assert.equal((await bare.rpc("tools/list", {})).status, 500, "missing COMPANIONS binding");
@@ -174,4 +174,64 @@ test("with many notes unread, no list until they are all read", async () => {
   assert.equal(second.pending, undefined);
   assert.equal(second.total, 0, "all orphans, now marked");
   assert.equal(second.done.orphaned.length, Math.min(MAX_READS + 1, 30));
+});
+
+test("every operation is logged, and list_companion_logs and /api/logs show it", async () => {
+  const { r2, env, call, work } = setup();
+  await r2.device("a.pdf", "pdf");
+  await r2.device("gone.png", "png");
+  for (const i of (await work()).items) await call("write_companion", { file: i.file, etag: i.etag, text: "extracted", content: `About ${i.file}` });
+  await call("read_companion_source", { file: "a.pdf" }); // up to date now: refused
+  await r2.delete("gone.png");
+  await work();
+
+  const all = await call("list_companion_logs", { limit: 500 });
+  assert.equal(all.error, null, all.error);
+  const rows = all.out.logs.map((l) => [l.op, l.note ?? l.file, Boolean(l.error)]);
+  assert.deepEqual(rows, [
+    ["list", undefined, false],
+    ["orphan", "gone.png.comp.md", false],
+    ["read", "a.pdf", true],
+    ["write", "gone.png.comp.md", false],
+    ["write", "a.pdf.comp.md", false],
+    ["list", undefined, false],
+  ]);
+  assert.match(all.out.logs.at(-1).detail, /^2 to write/);
+  assert.match(all.out.logs[0].detail, /marked 1 orphan/);
+  assert.match(all.out.logs.find((l) => l.op === "read").error, /^NOT_OPEN/);
+  assert.match(all.out.logs.find((l) => l.op === "write").detail, /^created \(text: extracted/);
+
+  const failed = await call("list_companion_logs", { failed: true });
+  assert.deepEqual(failed.out.logs.map((l) => l.op), ["read"]);
+  const paged = await call("list_companion_logs", { op: "write", limit: 1 });
+  assert.equal(paged.out.more, true);
+  const page2 = await call("list_companion_logs", { op: "write", before: paged.out.next });
+  assert.deepEqual(page2.out.logs.map((l) => l.note), ["a.pdf.comp.md"]);
+  assert.match((await call("list_companion_logs", { op: "nope" })).error, /^INVALID_ARGUMENTS/);
+
+  const get = (path, headers = { "Cf-Access-Jwt-Assertion": TOKEN }) =>
+    worker.fetch(new Request(`https://companions.example${path}`, { headers }), env);
+  const api = await get("/api/logs?path=gone&op=orphan");
+  assert.equal(api.status, 200);
+  assert.deepEqual((await api.json()).logs.map((l) => l.note), ["gone.png.comp.md"]);
+  assert.equal((await get("/api/logs?limit=0")).status, 400);
+  const page = await get("/");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("Content-Type"), /text\/html/);
+  assert.match(await page.text(), /Companion log/);
+  assert.equal((await get("/", {})).status, 401, "the page needs Access too");
+  assert.equal((await get("/api/logs", {})).status, 401);
+  assert.equal((await get("/health", {})).status, 200);
+});
+
+test("log rows older than 90 days are deleted", async () => {
+  const { env, work } = setup();
+  const { CompanionLog } = await import("../src/log.js");
+  const old = new CompanionLog(env.COMPANIONS, () => new Date(Date.now() - 91 * 86_400_000));
+  await old.record({ op: "list", detail: "long ago" });
+  const recent = new CompanionLog(env.COMPANIONS, () => new Date(Date.now() - 89 * 86_400_000));
+  await recent.record({ op: "list", detail: "not so long ago" });
+  await work();
+  const { logs } = await new CompanionLog(env.COMPANIONS).list();
+  assert.deepEqual(logs.map((l) => l.detail), ["0 to write", "not so long ago"]);
 });

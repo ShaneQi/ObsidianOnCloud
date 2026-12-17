@@ -51,15 +51,3 @@ test("the hourly job renames bad names, file first, and links to the file follow
   assert.equal(changes.length, 1);
   assert.equal(changes[0].new_path, "Lab/CBC (DIFF-PLT).pdf");
 });
-
-test("the search index drops the companions table it used to keep", async () => {
-  const env = { VAULT: new FakeR2(), SEARCH: new FakeD1() };
-  await env.SEARCH.prepare("CREATE TABLE companions (path TEXT PRIMARY KEY, source TEXT NOT NULL, source_etag TEXT NOT NULL, orphan INTEGER NOT NULL)").run();
-  await env.SEARCH.prepare("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
-  await env.SEARCH.prepare("INSERT INTO meta (key, value) VALUES ('companions_version', '1')").run();
-  await env.VAULT.device("a.md", "x");
-  await hourly(env);
-  const tables = (await env.SEARCH.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).results.map((r) => r.name);
-  assert.equal(tables.includes("companions"), false);
-  assert.equal(await env.SEARCH.prepare("SELECT value FROM meta WHERE key = 'companions_version'").first("value"), null);
-});

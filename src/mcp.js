@@ -15,6 +15,9 @@ export const INSTRUCTIONS =
   "restore_note_version to undo; list_changes shows what changed in the vault, when and from where. move_note updates links to the moved file in other notes. Confirm deletions with the user. " +
   "search_notes finds notes containing every word of the query anywhere in the vault; device edits synced by the " +
   "Vault Merge Sync plugin reach it at once; it holds the text of .md, .txt and .canvas files and only the names of others. " +
+  "A PDF, image or other file 'X' may have a companion note 'X.comp.md' beside it (front matter `companion: true`) holding its text " +
+  "or a description: search finds a file's text through it, and reading it with read_note is quicker than read_file. Companion notes " +
+  "are written by a separate process, which rewrites everything above a companion's '## My notes' section when its file changes. " +
   "Give the user the url fields as links: they open the note in the Obsidian app.";
 
 const json = (body, status = 200) =>

@@ -10,10 +10,12 @@
 //
 // Every write goes through Vault (src/vault.js): the old text is kept in
 // .history/, the search index is updated and the change log gets a row with
-// source "companion".
+// source "companion". Every operation, done or failed, also gets a row in
+// this Worker's own log (log.js).
 import { UserError } from "../../src/errors.js";
 import { Conflict, normalizePath } from "../../src/vault.js";
 import { NoteCache } from "./cache.js";
+import { CompanionLog } from "./log.js";
 import { SUFFIX, candidateNotes, companionInfo, companionPath, findWork, needsCompanion, parseFrontMatter } from "./work.js";
 
 export const MAX_READS = 300; // candidate notes read per call; the rest wait for the next call
@@ -76,9 +78,10 @@ export function pointAt(text, file) {
 
 export class Companions {
   /** `vault`: a Vault; `db`: this Worker's own D1 database (COMPANIONS). */
-  constructor(vault, db) {
+  constructor(vault, db, now = () => new Date()) {
     this.vault = vault;
     this.cache = new NoteCache(db);
+    this.log = new CompanionLog(db, now);
   }
 
   /**
@@ -121,6 +124,7 @@ export class Companions {
    */
   async doRoutine(items) {
     const done = { moved: [], renamed: [], orphaned: [], failed: [], left: 0 };
+    const logs = [];
     const routine = items.filter((i) => i.type === "move" || i.type === "name_taken" || i.type === "orphan");
     for (const [n, i] of routine.entries()) {
       if (n >= MAX_ROUTINE) {
@@ -133,21 +137,26 @@ export class Companions {
           const r = await this.vault.modify(i.note, "companion", (t) => ({ text: (after = setFields(t, { orphan: "true" })) }));
           await this.remember(i.note, r.version, after);
           done.orphaned.push({ note: i.note, file: i.file });
+          logs.push({ op: "orphan", file: i.file, note: i.note, detail: "its file is gone" });
         } else if (i.type === "move") {
           await this.vault.move(i.note, i.to);
           let after;
           const r = await this.vault.modify(i.to, "companion", (t) => ({ text: (after = pointAt(t, i.file)) }));
           await this.remember(i.to, r.version, after);
           done.moved.push({ from: i.note, to: i.to, file: i.file });
+          logs.push({ op: "move", file: i.file, note: i.note, to: i.to, detail: "moved next to its file" });
         } else {
           const to = await this.freeName(i.note);
           await this.vault.move(i.note, to);
           done.renamed.push({ from: i.note, to });
+          logs.push({ op: "rename", note: i.note, to, detail: "a regular note had a companion's name" });
         }
       } catch (e) {
         done.failed.push({ type: i.type, note: i.note, error: message(e) });
+        logs.push({ op: i.type === "name_taken" ? "rename" : i.type, file: i.file, note: i.note, to: i.to, error: message(e) });
       }
     }
+    await this.log.record(...logs);
     return done;
   }
 
@@ -167,6 +176,18 @@ export class Companions {
    * (`pending`), no items are returned, because the list wouldn't be exact.
    */
   async next() {
+    await this.log.prune();
+    try {
+      const r = await this.#next();
+      await this.log.record({ op: "list", detail: listDetail(r) });
+      return r;
+    } catch (e) {
+      await this.log.record({ op: "list", error: message(e) });
+      throw e;
+    }
+  }
+
+  async #next() {
     let s = await this.scan();
     if (s.pending) return { pending: s.pending, done: null, items: [] };
     let items = findWork(s.files, s.companions);
@@ -209,6 +230,17 @@ export class Companions {
 
   /** The bytes of an open item's file. */
   async readSource(input) {
+    try {
+      const f = await this.#readSource(input);
+      await this.log.record({ op: "read", file: f.path, detail: `${f.type}: ${f.mimeType}, ${f.size} bytes` });
+      return f;
+    } catch (e) {
+      await this.log.record({ op: "read", file: String(input ?? ""), error: message(e) });
+      throw e;
+    }
+  }
+
+  async #readSource(input) {
     const item = await this.openItem(input);
     const f = await this.vault.readBytes(item.file);
     if (f.size > MAX_FILE_BYTES) {
@@ -218,7 +250,18 @@ export class Companions {
   }
 
   /** Writes an open item's companion from the agent's text. */
-  async write({ file: input, etag, text, content }) {
+  async write(args) {
+    try {
+      const r = await this.#write(args);
+      await this.log.record({ op: "write", file: r.file, note: r.note, detail: `${r.action} (text: ${r.text}, ${String(args.content).trim().length} characters)` });
+      return r;
+    } catch (e) {
+      await this.log.record({ op: "write", file: String(args?.file ?? ""), error: message(e) });
+      throw e;
+    }
+  }
+
+  async #write({ file: input, etag, text, content }) {
     if (!TEXT_KINDS.includes(text)) throw new UserError(`INVALID_ARGUMENTS: text must be one of ${TEXT_KINDS.join(", ")}`);
     const body = String(content ?? "").trim();
     if (!body) throw new UserError("INVALID_ARGUMENTS: content is empty");
@@ -247,6 +290,20 @@ export class Companions {
     await this.remember(item.note, put.version, note);
     return { note: item.note, file: item.file, action: item.current ? "updated" : "created", text };
   }
+}
+
+/** One line on what a get_companion_work call found and did. */
+function listDetail(r) {
+  const d = r.done;
+  const did = d ? [
+    d.moved.length && `moved ${d.moved.length}`,
+    d.renamed.length && `renamed ${d.renamed.length}`,
+    d.orphaned.length && `marked ${d.orphaned.length} orphan`,
+    d.failed.length && `${d.failed.length} failed`,
+  ].filter(Boolean) : [];
+  const head = r.pending ? `still reading ${r.pending} note(s)` : `${r.items.length} to write`;
+  const left = r.routine_left ? `, ${r.routine_left} routine left for the next call` : "";
+  return `${head}${did.length ? `; ${did.join(", ")}` : ""}${left}`;
 }
 
 export { parseFrontMatter };

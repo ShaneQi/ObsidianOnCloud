@@ -1,8 +1,9 @@
-// The companion Worker's MCP server: three tools, and only the instructions
-// for the work they hand out. An agent connected here can see which files
-// need a companion, read those files, and write their companions; nothing
-// else in the vault.
+// The companion Worker's MCP server: three tools for the work, one to read
+// this Worker's own log, and only the instructions for the work they hand
+// out. An agent connected here can see which files need a companion, read
+// those files, and write their companions; nothing else in the vault.
 import { UserError } from "../../src/errors.js";
+import { OPS, RETENTION_DAYS, logFilters } from "./log.js";
 import { MAX_CONTENT, TEXT_KINDS } from "./runner.js";
 
 export const VERSION = "0.1.0";
@@ -125,6 +126,37 @@ export const TOOLS = [
       return { summary: `${r.action === "created" ? "Created" : "Rewrote"} the companion of ${r.file}`, data: r };
     },
   },
+  {
+    name: "list_companion_logs",
+    title: "List companion logs",
+    description:
+      `What this server did, newest first, kept ${RETENTION_DAYS} days: each work list (list), move, rename, orphan mark, ` +
+      "file read (read) and companion write (write), with `error` on the ones that failed. Doesn't change anything.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        op: { type: "string", enum: OPS, description: `Only this operation: ${OPS.join(", ")}` },
+        path: str("Only rows whose file or note contains this text", 512),
+        failed: { type: "boolean", description: "Only operations that failed" },
+        since: str("Only rows at or after this time (ISO date or time, UTC unless it says otherwise)", 64),
+        until: str("Only rows at or before this time (ISO date or time)", 64),
+        before: str("The `next` value of an earlier call, to get the page after it", 64),
+        limit: { type: "integer", minimum: 1, maximum: 500, description: "Most rows to return (default 50)" },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    annotations: { title: "List companion logs", readOnlyHint: true, openWorldHint: false },
+    async run(args, companions) {
+      const r = await companions.log.list(logFilters(args));
+      const failed = r.logs.filter((l) => l.error).length;
+      return {
+        summary: `${r.logs.length} row(s), newest first${failed ? `, ${failed} failed` : ""}` +
+          `${r.more ? "; more match: pass `next` as `before` for the next page" : ""}`,
+        data: r,
+      };
+    },
+  },
 ];
 
 /** Checks arguments against a tool's inputSchema (strings, integers, enums). */
@@ -143,6 +175,8 @@ function checkArgs(tool, args) {
       if (spec.enum && !spec.enum.includes(v)) throw new UserError(`INVALID_ARGUMENTS: ${k} must be one of ${spec.enum.join(", ")}`);
     } else if (spec.type === "integer" && !Number.isInteger(v)) {
       throw new UserError(`INVALID_ARGUMENTS: ${k} must be an integer`);
+    } else if (spec.type === "boolean" && typeof v !== "boolean") {
+      throw new UserError(`INVALID_ARGUMENTS: ${k} must be true or false`);
     }
   }
   return args;

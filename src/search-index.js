@@ -22,10 +22,6 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, etag TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(path, content, tokenize = 'trigram')",
   "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-  // Companion work moved to its own Worker (companions/), which keeps its own
-  // database: drop the table and meta key this index used to keep for it.
-  "DROP TABLE IF EXISTS companions",
-  "DELETE FROM meta WHERE key = 'companions_version'",
 ];
 
 export const MAX_INDEXED_CHARS = 300_000; // longer notes are indexed up to here

@@ -8,7 +8,7 @@ and one codebase deploys four Workers that read and write it, all behind Cloudfl
 | `obsidian-vault-mcp` | obsidian-vault-mcp.shaneqi.com | An MCP server for Claude (`/mcp`); follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline) |
 | `obsidian-vault-sync` | obsidian-vault-sync.shaneqi.com | The sync API (`/sync/*`) for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin on each device, plus the hourly search index cron |
 | `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault, with file uploads ([web/README.md](web/README.md)) |
-| `obsidian-vault-companions` | its own hostname (to set up) | A small MCP server for the agent that writes companion notes (see "Companion notes" below) |
+| `obsidian-vault-companions` | its own hostname (to set up) | A small MCP server for the agent that writes companion notes, and a page with its log (see "Companion notes" below) |
 
 All four write through the same code: etag checks (no blind overwrites), a copy of the
 old version in `.history/`, an immediate update of the D1 search index, and a row in the
@@ -144,15 +144,16 @@ PDF, image, audio, Word...) gets a companion note next to it, named after the fi
 plus `.comp.md` (`Scans/Report.pdf` -> `Scans/Report.pdf.comp.md`), holding the file's text or a
 description, so search can find it. That is the only name a companion has: a note named any other
 way is not a companion, even with `companion: true`. This is the job of its own Worker, `obsidian-vault-companions`
-([`companions/`](companions/)), not of the MCP, sync or web Workers, which know nothing about
-companions.
+([`companions/`](companions/)), not of the MCP, sync or web Workers. The MCP only tells its
+users, in its instructions and in `list_notes`, `search_notes` and `read_file`, that a file may
+have a companion with its text.
 
 - A companion is marked in its front matter: `companion: true`, `source: "[[Scans/Report.pdf]]"`
   (full vault path), `source_etag:` (the file's etag when the note was written), `orphan:` and
   `text:` (`extracted`, `described` or `none`). Under it come `![[Scans/Report.pdf]]`, the
   text, and any `## My notes` section, which is the user's and is always kept.
-- The agent that writes them connects to this Worker's `/mcp` and gets three tools and nothing
-  else: `get_companion_work` (the files that need a companion now, each with its step, and how
+- The agent that writes them connects to this Worker's `/mcp` and gets three work tools and
+  nothing else: `get_companion_work` (the files that need a companion now, each with its step, and how
   to write one), `read_companion_source` (the bytes of one of those files) and
   `write_companion` (the body of one companion). It can't list, read or change anything else
   in the vault. The Worker writes the note itself: the path, the front matter, the embed line
@@ -172,8 +173,16 @@ companions.
   itself (up to 30 a call) and reports them under `done`; only **new** and **stale** go to the agent.
 - Every write goes through `src/vault.js`, so it gets a `.history/` copy, a search index update
   and a change log row with source `companion`, which takes the place of a run log note.
-- The search index used to keep a `companions` table for the old `list_companion_work` tool; it
-  now drops that table.
+- The Worker also logs every operation in its own D1 database (table `logs`, created on first
+  use, rows kept 90 days and pruned on each `get_companion_work` call;
+  [`companions/src/log.js`](companions/src/log.js)): each work list (`list`), `move`, `rename`,
+  `orphan` mark, file read (`read`) and companion write (`write`), with the error when one
+  failed. Read it with the fourth tool, `list_companion_logs` (filters: `op`, `path`, `failed`,
+  `since`, `until`, paging with `before`), or on the log page at the Worker's own address
+  (`/`, data from `GET /api/logs` with the same filters).
+- The search index used to keep a `companions` table for the old `list_companion_work` tool.
+  Nothing uses it now; delete it by hand once (D1 console of `obsidian-vault-index`):
+  `DROP TABLE IF EXISTS companions; DELETE FROM meta WHERE key = 'companions_version';`
 
 **Setup:** add a custom domain to `obsidian-vault-companions` behind an Access application, and
 set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` on it. The first deploy creates its D1 database.
@@ -375,7 +384,7 @@ share the vault code, so every write from any of them gets the same etag check,
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain) | Access, people (app oauth-manager) |
 | `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com), plus the hourly index cron | Access service tokens ("Service tokens" app) |
 | `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (app oauth-manager) |
-| `obsidian-vault-companions` | `companions/wrangler.toml` | `companions/src/index.js` | `/mcp` for the companion agent on its own hostname (to set up) | Access |
+| `obsidian-vault-companions` | `companions/wrangler.toml` | `companions/src/index.js` | `/mcp` for the companion agent and its log page `/` on its own hostname (to set up) | Access |
 
 Variables (set in the dashboard; deploys keep them):
 
@@ -464,7 +473,7 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/search-index.js` | D1 schema, index updates, cron reconcile (logs `external` changes), FTS queries |
 | `src/change-log.js` | `changes` table: one row per create, update, delete or move; `list_changes`; 90-day prune |
 | `src/reindex.js` | One rebuild batch, shared by the cron, `reindex_search`, `/sync/reindex` and the editor |
-| `companions/src/` | Companion Worker: `index.js` (routes, Access), `tools.js` (its MCP server and instructions), `runner.js` (the work), `work.js` (finding it), `cache.js` (its own D1 table) |
+| `companions/src/` | Companion Worker: `index.js` (routes, Access), `tools.js` (its MCP server and instructions), `runner.js` (the work), `work.js` (finding it), `cache.js` and `log.js` (its own D1 tables), `page.js` (the log page) |
 | `src/content-types.js` | Content types and `isTextFile` (which files search holds as text, so need no companion) |
 | `src/names.js` | Safe file names (`-` for characters some devices can't create) |
 | `src/fix-names.js` | Hourly cron step that renames existing files with bad names |
