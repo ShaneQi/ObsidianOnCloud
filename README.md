@@ -1,4 +1,4 @@
-# ObsidianVaultMCP
+# ObsidianVaultWorkers
 
 A free cloud home for an Obsidian vault on Cloudflare: the vault lives in an R2 bucket,
 and one codebase deploys four Workers that read and write it, all behind Cloudflare Access:
@@ -8,7 +8,7 @@ and one codebase deploys four Workers that read and write it, all behind Cloudfl
 | `obsidian-vault-mcp` | obsidian-vault-mcp.shaneqi.com | An MCP server for Claude (`/mcp`); follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline) |
 | `obsidian-vault-sync` | obsidian-vault-sync.shaneqi.com | The sync API (`/sync/*`) for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin on each device, plus the hourly search index cron |
 | `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault, with file uploads ([web/README.md](web/README.md)) |
-| `obsidian-vault-companions` | its own hostname (to set up) | A small MCP server for the agent that writes companion notes, and a page with its log (see "Companion notes" below) |
+| `obsidian-vault-companions` | obsidian-vault-companions.shaneqi.com | A small MCP server for the agent that writes companion notes, and a page with its log (see "Companion notes" below) |
 
 All four write through the same code: etag checks (no blind overwrites), a copy of the
 old version in `.history/`, an immediate update of the D1 search index, and a row in the
@@ -185,10 +185,10 @@ have a companion with its text.
   Nothing uses it now; delete it by hand once (D1 console of `obsidian-vault-index`):
   `DROP TABLE IF EXISTS companions; DELETE FROM meta WHERE key = 'companions_version';`
 
-**Setup:** add a custom domain to `obsidian-vault-companions` behind an Access application, and
-set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` on it. The first deploy creates its D1 database.
-Then connect the agent (the "Nightly companion notes" scheduled task) to
-`https://<its hostname>/mcp`, and only to that; its prompt needs only "Call the start tool and follow it."
+**Setup:** `obsidian-vault-companions` runs on obsidian-vault-companions.shaneqi.com behind the
+oauth-manager Access app, with `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` set on it. The first deploy creates its D1 database.
+The agent (the nightly companion scheduled task) connects to
+`https://obsidian-vault-companions.shaneqi.com/mcp`, and only to that; its prompt needs only "Call the start tool and follow it."
 
 ## How it works
 
@@ -385,7 +385,7 @@ share the vault code, so every write from any of them gets the same etag check,
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain) | Access, people (app oauth-manager) |
 | `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com), plus the hourly index cron | Access service tokens ("Service tokens" app) |
 | `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (app oauth-manager) |
-| `obsidian-vault-companions` | `companions/wrangler.toml` | `companions/src/index.js` | `/mcp` for the companion agent and its log page `/` on its own hostname (to set up) | Access |
+| `obsidian-vault-companions` | `companions/wrangler.toml` | `companions/src/index.js` | `/mcp` for the companion agent and its log page `/` on obsidian-vault-companions.shaneqi.com (custom domain) | Access, people (app oauth-manager) |
 
 Variables (set in the dashboard; deploys keep them):
 
@@ -393,7 +393,7 @@ Variables (set in the dashboard; deploys keep them):
 |---|---|
 | `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT`, `WEB_URL` (both optional); `LINK_SECRET` (optional secret for upload links) |
 | `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
-| `obsidian-vault-companions` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (its own Access app) |
+| `obsidian-vault-companions` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager) |
 | `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
 
 Search index rebuild on demand, one 200-file batch per call, in every Worker: the
