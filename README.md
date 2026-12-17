@@ -97,36 +97,72 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
 ### Change log
 
 Every create, update, delete and move of a vault file gets one row in the D1 table `changes`
-(same database as the search index, [`src/change-log.js`](src/change-log.js)); reads are not
-logged. `list_changes` reads it, newest first, filtered by `path`, `folder`, `source`, `op`,
-`since`/`until` and `limit`; when more match, its `next` passed as `before` gets the next
-page. The web editor shows the same log on its Change log page (⋯ menu).
+(same database as the search index, [`src/change-log.js`](src/change-log.js)). Reads are not
+logged, and the log is never written into the vault or R2.
 
 | Column | |
 |---|---|
-| `at` | ISO time |
-| `source` | `mcp` (MCP tools), `plugin` (the sync Worker's `/sync/*`), `web` (the editor's `/api/*`), `upload` (an upload link), `cron` (the hourly name fix), `external` (see below) |
+| `id` | Row number; breaks ties between rows with the same `at` |
+| `at` | ISO time (UTC) |
+| `source` | Where the change came from (see below) |
 | `op` | `create`, `update`, `delete` or `move` |
 | `path`, `new_path` | The file; for a move, where it was and where it went |
 | `old_etag`, `new_etag` | The version before and after (none before a create, none after a delete) |
 | `size` | Bytes after the change, or of the deleted file |
-| `reason` | The `.history/` label: `write`, `append`, `replace`, `links`, `restore`, `move`, `delete`, `sync`, `sync-delete`, `safe-name` |
-| `history` | The id of the `.history/` copy kept before the change: pass it with `path` to `read_note_version` or `restore_note_version` |
+| `reason` | The `.history/` label: `write`, `append`, `replace`, `links`, `restore`, `move`, `delete`, `sync`, `sync-delete`, `safe-name` (none for `external`) |
+| `history` | The id of the `.history/` copy kept before the change (none for a create): pass it with `path` to `read_note_version` or `restore_note_version` |
 
-- **Where it's written:** in `Vault` ([`src/vault.js`](src/vault.js)), right after each
-  successful R2 put or delete, beside the search index update. Each Worker passes in a log
-  labelled with its own entry point, so the plugin and the editor, which share `src/sync.js`,
-  are told apart by the Worker they came through.
-- **Changes made outside the Workers** (Remotely Save, an upload in the R2 dashboard): each
-  reconcile (the hourly cron, `reindex_search`, the plugin's and the editor's rebuild) compares
-  R2 with the search index, and what changed without the index hearing of it is logged as
-  `external`, up to an hour late. Rows a Worker already logged are skipped. Nothing is logged
-  until a reconcile has covered the whole vault once, so the first build doesn't log every file.
-- **Retention:** the hourly cron deletes rows older than 90 days.
-- Logging never fails a write: a failed insert only prints a warning. The log is never written
-  into the vault or R2.
-- **Setup:** none. Like the search tables, the table creates itself on first use (no
-  migration to run).
+#### How it works
+
+1. **A write goes through `Vault`** ([`src/vault.js`](src/vault.js)), the only module that
+   calls R2. After the conditional put or delete succeeds, `Vault` updates the search index
+   and then logs the row, in three places: `#commit` (every create and replace; it's an
+   `update` if the file existed before, else a `create`), `move` (one `move` row with both
+   paths) and `#erase` (every delete). A failed write logs nothing.
+2. **Each Worker names itself.** `Vault` gets a `ChangeLog` labelled with the entry point
+   that created it, so `source` is:
+
+   | `source` | Change made by |
+   |---|---|
+   | `mcp` | An MCP tool (`/mcp` on the MCP Worker) |
+   | `plugin` | The ObsidianVaultSync plugin (`/sync/*` on the sync Worker) |
+   | `web` | The web editor (`/api/*` on the web Worker) |
+   | `upload` | A one-time upload link (`/upload/<token>` on the MCP Worker) |
+   | `cron` | The hourly rename of file names some devices can't create |
+   | `external` | Something outside the Workers (next step) |
+
+   The plugin and the editor share `src/sync.js`, but each runs on its own Worker, which
+   passes in its own label, so they never get mixed up.
+3. **Changes made outside the Workers** (Remotely Save, an upload in the R2 dashboard) are
+   found by the search index's reconcile, which compares an R2 listing with the index (the
+   index is what the Workers last saw). Files new or with a different etag are logged as
+   `create` or `update`, files gone from R2 as `delete`, all with `source` `external`. This
+   runs on every reconcile: the hourly cron, `reindex_search`, and the plugin's and the
+   editor's rebuild. So an outside change is logged within the hour, and its `at` is when it
+   was found, not when it was made. Two guards:
+   - Nothing is logged until one reconcile has covered the whole vault, so the first index
+     build doesn't log every file as created.
+   - A change a Worker already logged (same path and etag) is skipped. That covers a write
+     whose index update failed and a write that lands while a reconcile runs.
+
+   A run that logs any outside changes says how many in `Agents/Index logs.md`. An outside
+   move shows up as a delete and a create.
+4. **Reading it.** `list_changes` (MCP, read-only, works with writes off) and the web
+   editor's Change log page (⋯ menu, through `GET /api/changes`) read the same rows, newest
+   first. Filters: `path` (either side of a move), `folder`, `source`, `op`, `since`/`until`
+   (any date or time), `limit` (default 50, at most 500). When more rows match, the answer
+   has `more: true` and a `next` cursor; pass it as `before` for the next page. The web page
+   groups rows by day, filters by source, kind and file or folder, and its Before button opens
+   the version history at the row's `history` copy, so a deleted note can be brought back from
+   the log.
+5. **Retention:** the hourly cron deletes rows older than 90 days, after its reconcile.
+6. **It never gets in the way of a write.** Logging happens after the write has succeeded, and
+   a failed insert only prints a warning. Without the `SEARCH` binding there is no log:
+   writes still work, and `list_changes` and the page say so (`NO_CHANGE_LOG`).
+
+**Setup:** none. Like the search tables, the table creates itself on first use (no migration
+to run). Unlike the search tables, it can't be rebuilt from R2, so don't drop it when you
+rebuild the index.
 
 ### Companion notes
 
@@ -199,6 +235,12 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
   stay on the server; `list_note_versions` and the web editor's History show them.
+- **One door to R2.** Every Worker reads and writes the bucket through `Vault`
+  ([`src/vault.js`](src/vault.js)), so the etag check, the `.history/` copy, the index update
+  and the change log row happen the same way whatever made the change.
+- **Every change is logged** in the D1 `changes` table: who made it, when, and which
+  `.history/` copy it replaced (see "Change log" above). Changes that bypass the Workers are
+  logged within the hour by the cron.
 - **Concurrent edits merge.** When a device and the server both changed a note, the
   plugin merges them line by line on the device (3-way, against the last synced text);
   edits to the same line stay side by side inside conflict markers. The web editor
@@ -222,8 +264,9 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   the free plan's limits. The same batch is `POST /sync/reindex` on the sync Worker (the
   plugin's "Rebuild server search index" command, for service tokens) and "Rebuild search
   index" in the web editor's menu.
-- Stateful: the bucket holds the vault; the D1 index can be rebuilt from it at any
-  time (delete its tables, the next cron run rebuilds them).
+- Stateful: the bucket holds the vault; the D1 search index can be rebuilt from it at any
+  time (delete its tables, the next cron run rebuilds them). The `changes` table in the same
+  database can't be rebuilt, so leave it in place.
 
 ## Running it
 
@@ -307,8 +350,9 @@ Remotely Save: it merges concurrent edits (3-way merge on the device) instead of
 the newer file. The `obsidian-vault-sync` Worker ([`src/sync-worker.js`](src/sync-worker.js),
 [`src/sync.js`](src/sync.js)), on its own hostname, only lists, reads and
 writes with etag conditions, so no change is overwritten unseen. Sync writes keep
-Remotely Save's `mtime`/`ctime` metadata and copy the old version to `.history/`
-(reason `sync` or `sync-delete`), so `list_note_versions` covers them too.
+Remotely Save's `mtime`/`ctime` metadata, copy the old version to `.history/`
+(reason `sync` or `sync-delete`), so `list_note_versions` covers them too, and log a
+`plugin` row in the change log.
 
 | Path | Auth | |
 |---|---|---|
@@ -344,7 +388,7 @@ sync; it gates only the MCP write tools.
 One codebase (`src/`), three Workers, each with its own config, all deployed by
 [`deploy.yml`](.github/workflows/deploy.yml). They bind the same R2 bucket and D1 index and
 share the vault code, so every write from any of them gets the same etag check,
-`.history/` backup and search index update.
+`.history/` backup, search index update and change log row.
 
 | Worker | Config | Entry | Serves | Auth |
 |---|---|---|---|---|
@@ -380,6 +424,8 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
   instead, unless its `text:` is `none` or `described`; `read_file` names the companion.
 - New names with `\ / : * ? " < > |` are saved with `-` instead; the result's `renamed_from`
   says so.
+- `list_changes` shows what changed, when and from where; a row's `history` id goes to
+  `read_note_version` or `restore_note_version`.
 - Give the user the `url` fields as links (https `/open` links when `WEB_URL` is set).
 - `search_notes`: every word of the query must appear in the path or text (substring,
   case-insensitive; `"quoted phrase"` for exact text); words of 3+ characters use the
@@ -398,6 +444,9 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 | `Server configuration error: the VAULT R2 bucket binding is missing` | Check `wrangler.toml` and the bucket name |
 | `WRITES_DISABLED: …` | Set `ALLOW_WRITES=true` |
 | `CHANGED: '…' changed since version …` | The note changed (a device synced); read it again |
+| `INVALID_ARGUMENTS: version is required` (`delete_note`) | Read the note first and pass its `version` |
+| `NO_CHANGE_LOG: …` | The Worker has no `SEARCH` D1 binding, where the change log lives; check its config |
+| A change made with Remotely Save isn't in the change log yet | It's logged by the next reconcile (hourly, or run `reindex_search`); nothing is logged before the first full index build |
 | `HIDDEN_PATH: …` | Paths starting with `.` aren't synced; pick another path |
 | `search_notes` says "index not ready" | The cron hasn't covered every file yet (200 per run), or the `SEARCH` binding is missing; run `reindex_search`, or watch `npx wrangler tail obsidian-vault-sync` for `search index:` lines (Workers Logs are off, see below) |
 | Plugin gets `404` on `/sync/*` | It still points at the MCP hostname; use the sync Worker's hostname |
@@ -458,6 +507,8 @@ encryption. Details: [docs/step1-sync-test.md](docs/step1-sync-test.md). Its lim
 - No merging: when a device and the server both changed a note, it keeps the newer whole
   file and drops the other, with no conflict file (the old copy is in `.history/` only if
   a Worker made the change).
+- Its changes reach the change log only through the hourly reconcile, as `external`, without
+  a `.history/` copy.
 - Its default "abort if 50% of files change" protection stops syncs in a tiny vault.
 - Accurate MTime costs one R2 read per file per sync (about 700 notes at 1-minute syncs
   reach the 10 M free reads a month).
