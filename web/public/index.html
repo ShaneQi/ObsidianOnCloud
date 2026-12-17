@@ -55,6 +55,7 @@
             <button id="act-download">Download</button>
             <button id="act-upload">Upload files…</button>
             <button id="act-replace" hidden>Replace file…</button>
+            <button id="act-changes">Change log</button>
             <button id="act-reindex">Rebuild search index</button>
             <button id="act-delete" class="danger">Delete…</button>
           </div>
@@ -66,7 +67,33 @@
         <article id="preview" class="preview"></article>
         <div id="viewer" class="viewer" hidden></div>
         <div id="empty" class="empty">
-          <p>Pick a note on the left, or press <kbd>＋</kbd> to start one.</p>
+          <p>Pick a note on the left, or press <kbd>＋</kbd> to start one.<br><a href="#:changes" class="small">See what changed lately</a></p>
+        </div>
+        <div id="changes" class="changes">
+          <form id="changes-filters" class="changes-filters">
+            <select id="changes-source" aria-label="Where from">
+              <option value="">From anywhere</option>
+              <option value="mcp">Claude (MCP)</option>
+              <option value="plugin">Vault Merge Sync</option>
+              <option value="web">Web editor</option>
+              <option value="upload">Upload link</option>
+              <option value="cron">Hourly name fix</option>
+              <option value="external">Outside the server</option>
+            </select>
+            <select id="changes-op" aria-label="Kind of change">
+              <option value="">Any change</option>
+              <option value="create">Created</option>
+              <option value="update">Updated</option>
+              <option value="delete">Deleted</option>
+              <option value="move">Moved</option>
+            </select>
+            <input id="changes-where" type="search" placeholder="File or folder" autocomplete="off" spellcheck="false">
+          </form>
+          <ul id="changes-list" class="changes-list"></ul>
+          <div class="changes-foot">
+            <button id="changes-more" hidden>Show older changes</button>
+            <p id="changes-note" class="muted small"></p>
+          </div>
         </div>
       </section>
     </main>
@@ -74,7 +101,7 @@
 
   <dialog id="history" class="dialog">
     <form method="dialog" class="dialog-head">
-      <strong>Version history</strong>
+      <strong id="history-title">Version history</strong>
       <span class="spacer"></span>
       <button class="icon" aria-label="Close">✕</button>
     </form>

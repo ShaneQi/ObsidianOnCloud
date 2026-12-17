@@ -96,6 +96,15 @@ test("list_changes filters by path, folder, source, op and time, and pages with 
   assert.equal(page.out.more, true);
   assert.match(page.summary, /more match/);
   assert.equal((await call("list_changes", { limit: 4 })).out.more, false);
+  // `next` fetches the rest, with nothing repeated or skipped.
+  const rest = await call("list_changes", { limit: 2, before: page.out.next });
+  assert.deepEqual(
+    [...page.out.changes, ...rest.out.changes].map((r) => r.id),
+    (await changes({ limit: 4 })).map((r) => r.id),
+  );
+  assert.equal(rest.out.more, false);
+  assert.equal(rest.out.next, undefined);
+  assert.match((await call("list_changes", { before: "x" })).error, /^INVALID_ARGUMENTS: before/);
 
   assert.match((await call("list_changes", { source: "phone" })).error, /^INVALID_ARGUMENTS: source must be one of/);
   assert.match((await call("list_changes", { op: "read" })).error, /^INVALID_ARGUMENTS: op/);
@@ -219,4 +228,39 @@ test("the change log is never written into the vault or R2", async () => {
   const { r2, call } = setup();
   await call("write_note", { path: "N.md", content: "x" });
   assert.deepEqual([...r2.objects.keys()].filter((k) => !k.startsWith(".history/")), ["N.md"]);
+});
+
+test("the web editor's /api/changes lists the log with the same filters and paging", async () => {
+  const { env, web } = setup();
+  const api = (query, headers = {}) =>
+    webWorker.fetch(new Request(`https://web.example/api/changes${query}`, { headers: { "Cf-Access-Jwt-Assertion": TOKEN, ...headers } }), env);
+  await web("PUT", "Notes/A.md", { body: "a", headers: { "If-None-Match": "*" } });
+  await web("PUT", "Notes/B.md", { body: "b", headers: { "If-None-Match": "*" } });
+  await web("PUT", "Other.md", { body: "c", headers: { "If-None-Match": "*" } });
+
+  const all = await (await api("")).json();
+  assert.deepEqual(all.changes.map((r) => [r.source, r.op, r.path]), [["web", "create", "Other.md"], ["web", "create", "Notes/B.md"], ["web", "create", "Notes/A.md"]]);
+  assert.deepEqual((await (await api("?folder=Notes")).json()).changes.map((r) => r.path), ["Notes/B.md", "Notes/A.md"]);
+  assert.deepEqual((await (await api("?path=%2FNotes%2FA.md")).json()).changes.map((r) => r.path), ["Notes/A.md"]);
+  assert.equal((await (await api("?source=plugin")).json()).changes.length, 0);
+  assert.equal((await (await api("?op=delete&source=")).json()).changes.length, 0, "empty filters are ignored");
+
+  const first = await (await api("?limit=2")).json();
+  assert.equal(first.more, true);
+  const second = await (await api(`?limit=2&before=${encodeURIComponent(first.next)}`)).json();
+  assert.deepEqual(second.changes.map((r) => r.path), ["Notes/A.md"]);
+
+  const bad = await api("?op=read");
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /^INVALID_ARGUMENTS: op/);
+  assert.equal((await api("", { "X-Requested-With": "vault-web" })).status, 200, "a GET needs no extra header, but may send it");
+  const post = await webWorker.fetch(new Request("https://web.example/api/changes", {
+    method: "POST", headers: { "Cf-Access-Jwt-Assertion": TOKEN, "X-Requested-With": "vault-web" },
+  }), env);
+  assert.equal(post.status, 405, "read-only");
+
+  const { env: noD1 } = setup({ SEARCH: undefined });
+  const missing = await webWorker.fetch(new Request("https://web.example/api/changes", { headers: { "Cf-Access-Jwt-Assertion": TOKEN } }), noD1);
+  assert.equal(missing.status, 409);
+  assert.match((await missing.json()).error, /^NO_CHANGE_LOG/);
 });

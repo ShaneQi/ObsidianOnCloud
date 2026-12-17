@@ -99,7 +99,8 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
 Every create, update, delete and move of a vault file gets one row in the D1 table `changes`
 (same database as the search index, [`src/change-log.js`](src/change-log.js)); reads are not
 logged. `list_changes` reads it, newest first, filtered by `path`, `folder`, `source`, `op`,
-`since`/`until` and `limit`.
+`since`/`until` and `limit`; when more match, its `next` passed as `before` gets the next
+page. The web editor shows the same log on its Change log page (⋯ menu).
 
 | Column | |
 |---|---|
@@ -365,7 +366,7 @@ index" command) and "Rebuild search index" in the editor's ⋯ menu.
 
 The editor's page and setup are in [web/README.md](web/README.md). Its API
 ([`src/web-api.js`](src/web-api.js)) is the `/sync/*` API unchanged plus
-`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`, updates links; `"updateLinks": false` to skip), `GET /web/notes-meta?after=` (note properties for Bases views), `GET /web/versions?path=`,
+`GET /web/search?q=`, `POST /web/move` (`{"from","to"}`, updates links; `"updateLinks": false` to skip), `GET /web/notes-meta?after=` (note properties for Bases views), `GET /web/changes` (the change log, same filters as `list_changes`), `GET /web/versions?path=`,
 `GET /web/version?path=&id=` and `POST /web/reindex`, run inside the editor Worker. The root package stays
 dependency-free; the editor's browser libraries live in `web/package.json`.
 

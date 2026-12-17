@@ -3,7 +3,7 @@
 import { UserError } from "./errors.js";
 import { DEFAULT_RULES_NOTE, findCompanion } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
-import { OPS, RETENTION_DAYS, SOURCES } from "./change-log.js";
+import { OPS, RETENTION_DAYS, SOURCES, changeFilters } from "./change-log.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
 import { RENAMED_NOTE, Vault, folderPrefix, newFilePath, normalizePath } from "./vault.js";
 
@@ -345,23 +345,20 @@ export const TOOLS = [
       op: opt(str(`Only this kind of change: ${OPS.join(", ")}`, { maxLength: 16 })),
       since: opt(str("Only changes at or after this time (ISO date or time, UTC unless it says otherwise)", { maxLength: 64 })),
       until: opt(str("Only changes at or before this time (ISO date or time)", { maxLength: 64 })),
+      before: opt(str("The `next` value of an earlier call, to get the changes after that page", { maxLength: 64 })),
       limit: opt({ type: "integer", minimum: 1, maximum: 500, description: "Most changes to return (default 50)" }),
     },
     READ,
     async ({ args, vault }) => {
       if (!vault.changes) throw new UserError("NO_CHANGE_LOG: the server has no SEARCH D1 database, where the change log is kept");
-      const filters = {
+      const filters = changeFilters({
+        ...args,
         path: args.path === undefined ? undefined : normalizePath(args.path),
         folder: args.folder === undefined ? undefined : folderPrefix(args.folder) || undefined,
-        source: oneOf("source", args.source, SOURCES),
-        op: oneOf("op", args.op, OPS),
-        since: isoTime("since", args.since),
-        until: isoTime("until", args.until),
-        limit: args.limit ?? 50,
-      };
+      });
       const r = await vault.changes.list(filters);
       return {
-        summary: `${r.changes.length} change(s)${r.more ? ", newest first; more match: narrow the filters or raise limit" : ""}`,
+        summary: `${r.changes.length} change(s), newest first${r.more ? "; more match: pass `next` as `before` for the next page, or narrow the filters" : ""}`,
         data: r,
       };
     }),
@@ -386,19 +383,6 @@ export const TOOLS = [
 for (const t of TOOLS) t.inputSchema = schema(t.properties);
 
 const normalizeForSummary = (p) => String(p).replace(/^\/+/, "");
-
-/** An ISO time from a tool argument (any form Date understands), or undefined. */
-function isoTime(name, value) {
-  if (value === undefined) return undefined;
-  const t = new Date(value);
-  if (Number.isNaN(t.getTime())) throw new UserError(`INVALID_ARGUMENTS: ${name} must be a date or time, e.g. '2026-12-16' or '2026-12-16T08:00:00Z'`);
-  return t.toISOString();
-}
-
-function oneOf(name, value, allowed) {
-  if (value !== undefined && !allowed.includes(value)) throw new UserError(`INVALID_ARGUMENTS: ${name} must be one of ${allowed.join(", ")}`);
-  return value;
-}
 
 /** Tool list as sent to clients; write tools say so when writes are off. */
 export function listTools(settings) {

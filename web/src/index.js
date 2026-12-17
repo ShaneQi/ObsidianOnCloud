@@ -45,6 +45,7 @@ const API_ROUTES = {
   "/api/version": "/web/version",
   "/api/reindex": "/web/reindex",
   "/api/notes-meta": "/web/notes-meta",
+  "/api/changes": "/web/changes",
 };
 
 // Uploads above this are refused: a Worker has 128 MB of memory, and

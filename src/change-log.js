@@ -16,6 +16,8 @@
 // Logging never fails or blocks a write: a failed insert is only a warning.
 // The hourly cron deletes rows older than RETENTION_DAYS.
 
+import { UserError } from "./errors.js";
+
 export const RETENTION_DAYS = 90;
 export const SOURCES = ["mcp", "plugin", "web", "upload", "cron", "external"];
 export const OPS = ["create", "update", "delete", "move"];
@@ -120,10 +122,11 @@ export class ChangeLog {
   /**
    * Logged changes, newest first. Filters: `path` (a file, before or after a
    * move), `folder` (a prefix such as "Projects/"), `source`, `op`, `since`
-   * and `until` (ISO times, inclusive), `limit`. `more` is true when older
-   * matching rows were left out.
+   * and `until` (ISO times, inclusive), `before` (the `next` of an earlier
+   * page), `limit`. When older matching rows were left out, `more` is true
+   * and `next` is the `before` that fetches them.
    */
-  async list({ path, folder, source, op, since, until, limit = 50 } = {}) {
+  async list({ path, folder, source, op, since, until, before, limit = 50 } = {}) {
     const where = [];
     const args = [];
     if (path) {
@@ -151,7 +154,12 @@ export class ChangeLog {
       where.push("at <= ?");
       args.push(until);
     }
-    const sql = `SELECT ${COLUMNS.join(", ")} FROM changes${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, id DESC LIMIT ?`;
+    if (before) {
+      const { at, id } = parseCursor(before);
+      where.push("(at < ? OR (at = ? AND id < ?))");
+      args.push(at, at, id);
+    }
+    const sql = `SELECT id, ${COLUMNS.join(", ")} FROM changes${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, id DESC LIMIT ?`;
     let results;
     try {
       ({ results } = await this.db.prepare(sql).bind(...args, limit + 1).all());
@@ -160,7 +168,9 @@ export class ChangeLog {
       results = []; // nothing logged yet
     }
     const changes = results.slice(0, limit).map((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== null)));
-    return { changes, more: results.length > limit };
+    const more = results.length > limit;
+    const last = changes.at(-1);
+    return more ? { changes, more, next: `${last.at}~${last.id}` } : { changes, more };
   }
 
   /** Deletes rows older than `days`. Returns how many. */
@@ -174,4 +184,46 @@ export class ChangeLog {
       throw e;
     }
   }
+}
+
+const parseCursor = (cursor) => {
+  const i = cursor.lastIndexOf("~");
+  return { at: cursor.slice(0, i), id: Number(cursor.slice(i + 1)) };
+};
+
+/**
+ * Checks the filters for ChangeLog.list that come from a request (the
+ * list_changes tool, the web editor's change log page): `source` and `op`
+ * from their lists, `since` and `until` as any date or time (made ISO),
+ * `before` as a cursor, `limit` 1 to 500 (default 50). Throws UserError.
+ * `path` and `folder` pass through: the caller normalizes them.
+ */
+export function changeFilters({ path, folder, source, op, since, until, before, limit } = {}) {
+  const blank = (v) => v === undefined || v === null || v === "";
+  const oneOf = (name, value, allowed) => {
+    if (blank(value)) return undefined;
+    if (!allowed.includes(value)) throw new UserError(`INVALID_ARGUMENTS: ${name} must be one of ${allowed.join(", ")}`);
+    return value;
+  };
+  const time = (name, value) => {
+    if (blank(value)) return undefined;
+    const t = new Date(value);
+    if (Number.isNaN(t.getTime())) throw new UserError(`INVALID_ARGUMENTS: ${name} must be a date or time, e.g. '2026-12-16' or '2026-12-16T08:00:00Z'`);
+    return t.toISOString();
+  };
+  if (!blank(before) && !/^\d{4}-\d\d-\d\dT[\d:.]+Z~\d+$/.test(String(before))) {
+    throw new UserError("INVALID_ARGUMENTS: before must be the `next` value of an earlier page");
+  }
+  const n = blank(limit) ? 50 : Number(limit);
+  if (!Number.isInteger(n) || n < 1 || n > 500) throw new UserError("INVALID_ARGUMENTS: limit must be a whole number from 1 to 500");
+  return {
+    path: blank(path) ? undefined : path,
+    folder: blank(folder) ? undefined : folder,
+    source: oneOf("source", source, SOURCES),
+    op: oneOf("op", op, OPS),
+    since: time("since", since),
+    until: time("until", until),
+    before: blank(before) ? undefined : String(before),
+    limit: n,
+  };
 }
