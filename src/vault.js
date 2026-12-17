@@ -505,9 +505,10 @@ export class Vault {
   /** Deletes a file (delete_note). With `version`, only if the file still has it. */
   async delete(input, version, dryRun = false) {
     const path = visiblePath(input);
+    if (!version) throw new UserError("INVALID_ARGUMENTS: version is required");
     const current = await this.#bucket.get(path);
     if (!current) throw new UserError(`NOT_FOUND: '${path}' does not exist`);
-    if (version && version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
+    if (version !== current.etag) throw new UserError(`CHANGED: '${path}' changed since version ${version}. Read it again.`);
     if (dryRun) return { dry_run: true, path, size: current.size };
     await this.#erase(path, current, "delete");
     return { path, deleted: true };

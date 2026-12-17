@@ -110,7 +110,7 @@ test("delete_note's delete is caught the same way", async () => {
   const r2 = new RacyR2("N.md");
   await r2.put("N.md", "old");
   const v = new Vault(r2);
-  await assert.rejects(v.delete("N.md"), /^Error: CHANGED: 'N.md' changed while deleting/);
+  await assert.rejects(v.delete("N.md", r2.objects.get("N.md").etag), /^Error: CHANGED: 'N.md' changed while deleting/);
   assert.ok(r2.objects.has("N.md"));
 });
 
@@ -164,4 +164,14 @@ test("internal files: only the index log and .vault-mcp/, no .history/ copy", as
   assert.equal(await linkSecret(undefined, v), secret, "the stored key is made once");
   assert.equal(textOf(r2, KEY_OBJECT), secret);
   assert.equal(await linkSecret(" configured ", v), "configured");
+});
+
+test("Vault.delete refuses without a version, before touching the bucket", async () => {
+  const r2 = new FakeR2();
+  await r2.put("N.md", "keep");
+  const v = new Vault(r2);
+  await assert.rejects(v.delete("N.md"), /^Error: INVALID_ARGUMENTS: version is required/);
+  await assert.rejects(v.delete("N.md", "", true), /^Error: INVALID_ARGUMENTS: version is required/);
+  assert.ok(r2.objects.has("N.md"));
+  assert.deepEqual([...r2.objects.keys()], ["N.md"], "no backup written");
 });

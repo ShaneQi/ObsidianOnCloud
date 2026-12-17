@@ -315,8 +315,9 @@ export const TOOLS = [
     }),
 
   tool("delete_note", "Delete a note",
-    "Delete a note from every device. A copy is kept and can be brought back with restore_note_version.",
-    { path, version: opt(version), dry_run: dryRun }, OVERWRITE,
+    "Delete a note from every device. Needs the `version` from read_note and refuses if the note changed since. " +
+    "A copy is kept and can be brought back with restore_note_version.",
+    { path, version, dry_run: dryRun }, OVERWRITE,
     async ({ args, vault }) => {
       const r = await vault.delete(args.path, args.version, args.dry_run);
       return { summary: `${r.dry_run ? "Would delete" : "Deleted"} ${r.path}`, data: r };

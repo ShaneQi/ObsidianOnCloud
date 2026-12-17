@@ -144,8 +144,8 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   keeps `ctime` metadata, which both the plugin and Remotely Save read.
   Notes and their metadata carry no writer mark (a deliberate exception to the
   guideline's "mark what you wrote"); `.history/` records each change's reason.
-- **No blind overwrites.** `write_note` and `delete_note` take the `version` (R2 etag)
-  from `read_note` and refuse if the note changed since; `append_note` and
+- **No blind overwrites.** `write_note` (for an existing note) and `delete_note` need the
+  `version` (R2 etag) from `read_note` and refuse if the note changed since; `append_note` and
   `replace_in_note` re-read and write conditionally.
 - **Names every device can create.** Obsidian refuses `\ / :` in file names everywhere
   and Windows also `* ? " < > |` and a trailing dot or space, but macOS and iOS allow them

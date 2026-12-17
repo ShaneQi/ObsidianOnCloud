@@ -127,7 +127,7 @@ test("device edits, new notes and deletions are picked up; unchanged notes aren'
 });
 
 test("writes through the server are searchable at once", async () => {
-  const { call, paths, sync } = setup();
+  const { r2, call, paths, sync } = setup();
   await sync(); // empty vault: index built
   await call("write_note", { path: "W.md", content: "written zebra" });
   assert.deepEqual(await paths("zebra"), ["W.md"]);
@@ -138,7 +138,7 @@ test("writes through the server are searchable at once", async () => {
   assert.deepEqual(await paths("okapi"), ["W.md"]);
   await call("move_note", { from: "W.md", to: "Moved/W2.md" });
   assert.deepEqual(await paths("okapi"), ["Moved/W2.md"]);
-  await call("delete_note", { path: "Moved/W2.md" });
+  await call("delete_note", { path: "Moved/W2.md", version: r2.objects.get("Moved/W2.md").etag });
   assert.deepEqual(await paths("okapi"), []);
   const { out } = await call("list_note_versions", { path: "Moved/W2.md" });
   await call("restore_note_version", { path: "Moved/W2.md", id: out.versions[0].id });
