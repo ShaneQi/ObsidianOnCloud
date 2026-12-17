@@ -6,6 +6,7 @@
 // failed, and why.
 //
 // Operations (`op`):
+//   start   a start call (the agent asked for its instructions)
 //   list    a get_companion_work call (what it found and did)
 //   move    a companion moved next to its file (note -> to)
 //   rename  a regular note renamed out of a companion's way (note -> to)
@@ -21,7 +22,7 @@
 import { UserError } from "../../src/errors.js";
 
 export const RETENTION_DAYS = 90;
-export const OPS = ["list", "move", "rename", "orphan", "read", "write"];
+export const OPS = ["start", "list", "move", "rename", "orphan", "read", "write"];
 
 const SCHEMA = [
   // at: ISO time. file: the file a companion is for. note: the companion (or regular) note.

@@ -11,8 +11,7 @@ const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export const INSTRUCTIONS =
   "Write companion notes for files in an Obsidian vault: a note next to a PDF, image or other file that holds its text " +
-  "or a description of it. Call get_companion_work, do every item it returns with read_companion_source and write_companion, " +
-  "then call get_companion_work again until it says nothing is left. End with a short summary of the run.";
+  "or a description of it. Call start first: it returns everything you need to do a run.";
 
 /** How to write a companion's text; returned with every work list. */
 export const HOW_TO_WRITE = [
@@ -30,6 +29,25 @@ const ITEM_STEPS = {
   stale: "The file changed since its companion was written: read it again and write the companion again. The old text is replaced.",
 };
 
+/** What the start tool returns: the whole run, for an agent that knows nothing else. */
+export const START = [
+  "You write companion notes for files in an Obsidian vault: a note next to a PDF, image or other file that holds its text or a description of it, so search can find it.",
+  "This server does everything else: it finds the work, moves, renames and marks notes, and writes each note's path, front matter and embed line.",
+  "",
+  "How a run goes:",
+  "1. Call get_companion_work. Each item has `file`, `etag`, `type` and `step`.",
+  "2. Do every item: read_companion_source with its `file`, then write_companion with its `file` and `etag` unchanged, `text` and `content`.",
+  "3. Call get_companion_work again until `total` is 0. If it says it is still reading notes, call it again.",
+  "4. End with a short summary of the run.",
+  "",
+  "Steps:",
+  `- new: ${ITEM_STEPS.new}`,
+  `- stale: ${ITEM_STEPS.stale}`,
+  "",
+  "How to write a companion:",
+  HOW_TO_WRITE,
+].join("\n");
+
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const MAX_IMAGE_BYTES = 5_000_000; // larger images come back as a file instead
 
@@ -43,6 +61,17 @@ const str = (description, maxLength) => ({ type: "string", description, maxLengt
 const file = str("The item's `file`, exactly as get_companion_work gave it", 512);
 
 export const TOOLS = [
+  {
+    name: "start",
+    title: "Start a companion run",
+    description: "Call this first. Returns the instructions for a companion run: what to do, in what order, and how to write a companion note. Doesn't change anything.",
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    annotations: { title: "Start a companion run", readOnlyHint: true, openWorldHint: false },
+    async run(args, companions) {
+      await companions.log.record({ op: "start", detail: "instructions sent" });
+      return { summary: START, data: { next: "get_companion_work" } };
+    },
+  },
   {
     name: "get_companion_work",
     title: "Get companion work",

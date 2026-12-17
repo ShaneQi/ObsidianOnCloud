@@ -152,8 +152,9 @@ have a companion with its text.
   (full vault path), `source_etag:` (the file's etag when the note was written), `orphan:` and
   `text:` (`extracted`, `described` or `none`). Under it come `![[Scans/Report.pdf]]`, the
   text, and any `## My notes` section, which is the user's and is always kept.
-- The agent that writes them connects to this Worker's `/mcp` and gets three work tools and
-  nothing else: `get_companion_work` (the files that need a companion now, each with its step, and how
+- The agent that writes them connects to this Worker's `/mcp` and gets these tools and nothing
+  else: `start` (call it first: it returns the whole run's instructions, so the agent's own
+  prompt can be just "call start"), `get_companion_work` (the files that need a companion now, each with its step, and how
   to write one), `read_companion_source` (the bytes of one of those files) and
   `write_companion` (the body of one companion). It can't list, read or change anything else
   in the vault. The Worker writes the note itself: the path, the front matter, the embed line
@@ -175,9 +176,9 @@ have a companion with its text.
   and a change log row with source `companion`, which takes the place of a run log note.
 - The Worker also logs every operation in its own D1 database (table `logs`, created on first
   use, rows kept 90 days and pruned on each `get_companion_work` call;
-  [`companions/src/log.js`](companions/src/log.js)): each work list (`list`), `move`, `rename`,
+  [`companions/src/log.js`](companions/src/log.js)): each `start`, each work list (`list`), `move`, `rename`,
   `orphan` mark, file read (`read`) and companion write (`write`), with the error when one
-  failed. Read it with the fourth tool, `list_companion_logs` (filters: `op`, `path`, `failed`,
+  failed. Read it with `list_companion_logs` (filters: `op`, `path`, `failed`,
   `since`, `until`, paging with `before`), or on the log page at the Worker's own address
   (`/`, data from `GET /api/logs` with the same filters).
 - The search index used to keep a `companions` table for the old `list_companion_work` tool.
@@ -187,7 +188,7 @@ have a companion with its text.
 **Setup:** add a custom domain to `obsidian-vault-companions` behind an Access application, and
 set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` on it. The first deploy creates its D1 database.
 Then connect the agent (the "Nightly companion notes" scheduled task) to
-`https://<its hostname>/mcp`, and only to that.
+`https://<its hostname>/mcp`, and only to that; its prompt needs only "Call the start tool and follow it."
 
 ## How it works
 
