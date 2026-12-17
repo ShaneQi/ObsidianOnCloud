@@ -1,7 +1,6 @@
 // The MCP tools: definitions, argument checks, the ALLOW_WRITES gate and
 // result formatting. Vault logic lives in vault.js.
 import { UserError } from "./errors.js";
-import { DEFAULT_RULES_NOTE, findCompanion } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
 import { OPS, RETENTION_DAYS, SOURCES, changeFilters } from "./change-log.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
@@ -94,7 +93,8 @@ const tool = (name, title, description, properties, annotations, run) => ({
 
 export const TOOLS = [
   tool("list_notes", "List notes",
-    "List the files and subfolders of a vault folder (the root by default). Hidden files and folders (starting with '.') are left out.",
+    "List the files and subfolders of a vault folder (the root by default). Hidden files and folders (starting with '.') are left out. " +
+    "A note 'X.comp.md' beside a file 'X' is that file's companion: its text or a description.",
     { folder: opt(str("Folder path, e.g. 'Projects'; omit for the root", { maxLength: 512 })), recursive: bool("Include files in all subfolders") },
     READ,
     async ({ args, vault }) => {
@@ -117,7 +117,8 @@ export const TOOLS = [
     "Find notes whose path or text contains every word of the query (case-insensitive substring match, " +
     "not a regex; put \"quotes\" around a phrase). Searches the whole vault through an index; edits synced by " +
     "the Vault Merge Sync plugin are found at once, others within about an hour; best matches first. Results have a snippet around the first word. " +
-    "If `source` is 'scan', the index isn't ready and only the most recently changed notes were searched.",
+    "If `source` is 'scan', the index isn't ready and only the most recently changed notes were searched. " +
+    "The text of a PDF, image or other file 'X' is found through its companion note 'X.comp.md', when it has one.",
     {
       query: str("Words to look for; \"quoted phrase\" for exact text", { maxLength: 200 }),
       folder: opt(str("Only search this folder", { maxLength: 512 })),
@@ -150,50 +151,6 @@ export const TOOLS = [
       };
     }),
 
-  tool("list_companion_work", "List companion note work",
-    "Companion notes: every file whose text search doesn't index (anything but .md, .txt and .canvas: PDF, image, audio...) gets a note named after the file " +
-    "plus '.md' ('Scans/Report.pdf' -> 'Scans/Report.pdf.md') holding its text or a description. This lists the companions to " +
-    "create, update, move, or mark orphan, and returns the vault's rules note (`rules`) with them: follow those rules to do " +
-    "each item, using read_file, read_note, write_note, replace_in_note and move_note. Items are in the order to do them. " +
-    "Files come from a live listing of the vault and companion notes from the search index, so uploads show at once and your own " +
-    "changes through this server drop out at once: call again for the next page " +
-    "until `total` is 0. Doesn't change anything.",
-    {
-      folder: opt(str("Only items whose file or note is in this folder", { maxLength: 512 })),
-      limit: opt({ type: "integer", minimum: 1, maximum: 200, description: "Most items to return (default 50); `counts` covers all" }),
-    },
-    READ,
-    async ({ args, vault, settings }) => {
-      if (!vault.index) throw new UserError("NO_INDEX: the server has no search index (SEARCH binding missing), which this needs");
-      const status = await vault.index.status();
-      if (!status?.built) throw new UserError("NOT_READY: the search index hasn't covered the whole vault yet; call reindex_search until done, then try again");
-      const prefix = folderPrefix(args.folder);
-      const all = (await vault.index.companionWork(vault))
-        .filter((i) => !prefix || [i.file, i.note, i.to].some((p) => p && p.startsWith(prefix)));
-      const counts = { move: 0, name_taken: 0, stale: 0, new: 0, orphan: 0 };
-      for (const i of all) counts[i.type]++;
-      const rulesPath = settings.companionRules ?? DEFAULT_RULES_NOTE;
-      const rulesNote = await vault.readKey(rulesPath);
-      const items = all.slice(0, args.limit ?? 50);
-      const data = {
-        total: all.length,
-        counts,
-        items,
-        rules_note: rulesPath,
-        rules: rulesNote ? rulesNote.content : null,
-        index: { synced: status.synced, pending: status.pending },
-      };
-      if (!rulesNote) data.warning = `The rules note '${rulesPath}' does not exist; ask the user for the rules before doing any item.`;
-      if (status.pending) data.warning = [data.warning, `${status.pending} changed file(s) aren't indexed yet, so companion notes edited outside this server may be missed; call reindex_search first for an exact list.`].filter(Boolean).join(" ");
-      const parts = Object.entries(counts).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`);
-      return {
-        summary: all.length
-          ? `${all.length} companion item(s): ${parts.join(", ")}. Showing ${items.length}. Follow \`rules\` for each.`
-          : "No companion work: every file has an up-to-date companion note.",
-        data,
-      };
-    }),
-
   tool("write_note", "Create or replace a note",
     "Create a note, or replace a whole note. Replacing needs the `version` from read_note. " +
     "Prefer append_note or replace_in_note for small changes. The previous text is kept and can be restored.",
@@ -205,8 +162,8 @@ export const TOOLS = [
 
   tool("read_file", "Read any file",
     `Get any file (image, PDF, audio, anything) at most ${MAX_FILE_BYTES / 1_000_000} MB. An image comes back as an image you can see; ` +
-    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file, and `companion` when the file " +
-    "has a companion note ('X.pdf' -> 'X.pdf.md') holding its content. Use read_note for Markdown text.",
+    "other files come back as an embedded file. Returns `version`, which write_file needs to replace the file. Use read_note for Markdown text. " +
+    "A file 'X' may have a companion note 'X.comp.md' with its text or a description: read that with read_note first, and read the file when you need the original.",
     { path }, READ,
     async ({ args, vault }) => {
       const f = await vault.readBytes(args.path);
@@ -216,16 +173,7 @@ export const TOOLS = [
       const block = IMAGE_TYPES.has(f.mimeType) && f.size <= MAX_IMAGE_BYTES
         ? { type: "image", data, mimeType: f.mimeType }
         : { type: "resource", resource: { uri: `obsidian-vault:///${f.path.split("/").map(encodeURIComponent).join("/")}`, mimeType: f.mimeType, blob: data } };
-      const companion = await findCompanion(vault, f);
-      let summary = `${f.path} (${f.mimeType}, ${f.size} bytes)`;
-      if (companion) {
-        const hint = companion.text === "none" || companion.text === "described"
-          ? `it has no text from this file (text: ${companion.text}), only notes about it`
-          : "it holds this file's content; read it with read_note instead of this file unless you need the original";
-        summary += `. Companion note '${companion.path}': ${hint}.`;
-        if (!companion.current) summary += " It was written for an earlier version of this file, so it may be out of date.";
-      }
-      return { summary, data: companion ? { ...meta, companion } : meta, blocks: [block] };
+      return { summary: `${f.path} (${f.mimeType}, ${f.size} bytes)`, data: meta, blocks: [block] };
     }),
 
   tool("write_file", "Create or replace any file",
@@ -335,7 +283,7 @@ export const TOOLS = [
   tool("list_changes", "List vault changes",
     `List creates, updates, deletes and moves of vault files, newest first, from the change log (kept ${RETENTION_DAYS} days). ` +
     "`source` says where each came from: mcp (these tools), plugin (Vault Merge Sync on a device), web (the web editor), " +
-    "upload (an upload link), cron (the hourly name fix), external (found by the hourly check: made outside this server, " +
+    "upload (an upload link), cron (the hourly name fix), companion (the companion-note Worker), external (found by the hourly check: made outside this server, " +
     "e.g. by Remotely Save, logged up to an hour late). `history` is the id of the copy kept before the change: pass it to " +
     "read_note_version or restore_note_version with `path`. Reads are not logged. Doesn't change anything.",
     {

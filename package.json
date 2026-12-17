@@ -6,7 +6,7 @@
   "description": "Cloudflare Worker MCP server for an Obsidian vault synced to R2 by Remotely Save",
   "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js companions/test/*.test.js",
     "dev": "npx wrangler dev",
     "r2": "node scripts/r2-edit.mjs"
   }

@@ -73,7 +73,8 @@ test("initialize returns instructions and a truthful title", async () => {
   const { body } = await rpc(env(), "initialize", { protocolVersion: "2025-03-26" });
   assert.equal(body.result.protocolVersion, "2025-03-26");
   assert.match(body.result.instructions, /read a note before changing it/i);
-  assert.match(body.result.instructions, /read its companion 'X\.md' instead of the file/);
+  assert.match(body.result.instructions, /X\.comp\.md/, "names companion notes, for reading");
+  assert.doesNotMatch(body.result.instructions, /list_companion_work/, "companion work is the companion Worker's");
   assert.match(body.result.serverInfo.title, /read and write/);
 });
 
@@ -92,12 +93,12 @@ test("bad JSON, unknown method, notifications and batches", async () => {
 test("every tool has a title, description, schema and accurate annotations", async () => {
   const { body } = await rpc(env(), "tools/list");
   const tools = Object.fromEntries(body.result.tools.map((t) => [t.name, t]));
-  assert.equal(Object.keys(tools).length, 17);
+  assert.equal(Object.keys(tools).length, 16);
   for (const t of Object.values(tools)) {
     assert.ok(t.title && t.description && t.inputSchema?.type === "object", t.name);
     assert.equal(t.annotations.openWorldHint, false, t.name);
   }
-  for (const n of ["list_notes", "read_note", "search_notes", "list_note_versions", "read_note_version", "reindex_search", "read_file", "list_companion_work", "list_changes"]) {
+  for (const n of ["list_notes", "read_note", "search_notes", "list_note_versions", "read_note_version", "reindex_search", "read_file", "list_changes"]) {
     assert.equal(tools[n].annotations.readOnlyHint, true, n);
   }
   for (const n of ["write_note", "replace_in_note", "move_note", "delete_note", "restore_note_version", "write_file", "create_upload_link"]) {

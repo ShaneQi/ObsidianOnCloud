@@ -44,6 +44,7 @@ export const extension = (path) => /\.([^./]+)$/.exec(path)?.[1]?.toLowerCase() 
 export const contentType = (path) => TYPES[extension(path)] ?? "application/octet-stream";
 
 // Files whose text the search index holds (search-index.js). Every other file
-// is indexed by name only and gets a companion note instead (companions.js).
+// is indexed by name only (the companion Worker, companions/, writes a
+// companion note with its text instead).
 export const TEXT_EXTENSIONS = /\.(md|txt|canvas)$/i;
 export const isTextFile = (path) => TEXT_EXTENSIONS.test(path);

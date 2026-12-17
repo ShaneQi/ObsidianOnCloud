@@ -19,12 +19,7 @@ import { Vault, isBucket } from "./vault.js";
 
 const searchIndex = (env) => searchIndexFromEnv(env);
 
-/**
- * One cron run: index what changed in the bucket since the last run. Indexing
- * a note also records its companion front matter (companions table), which
- * list_companion_work compares with a live listing of the files. The work list itself is only
- * computed when the tool is called, to keep this run's CPU time small.
- */
+/** One cron run: index what changed in the bucket since the last run. */
 export async function reconcile(env) {
   const index = searchIndex(env);
   if (!index) {
