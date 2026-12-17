@@ -11,7 +11,12 @@
 // text, rowid = files.id). `meta` holds the last reconcile's numbers.
 // A row is only replaced by an equal or newer R2 upload time, so a slow cron
 // run never overwrites what a later server write indexed.
+//
+// The index is also what the change log (change-log.js) compares R2 with: a
+// file that changed or went away in R2 without the index hearing of it was
+// changed outside the Workers, and a reconcile logs it as source "external".
 import { Vault, isBucket } from "./vault.js";
+import { ChangeLog } from "./change-log.js";
 import { isTextFile } from "./content-types.js";
 import { companionInfo, findWork } from "./companions.js";
 import { INDEX_LOG_PATH, IndexLog } from "./index-log.js";
@@ -38,22 +43,27 @@ const row = (f) => [f.path, f.etag ?? f.version, f.size, f.modified];
  * The index for a Worker's env, or null without a SEARCH binding. Events are
  * logged to the vault note INDEX_LOG_PATH (index-log.js), labelled `source`,
  * unless the variable INDEX_LOG is "false" (unset or anything else: on).
+ * Reconciles log external changes to the change log in the same database.
  */
 export const indexLogOn = (env) => !/^(false|off|no|0)$/i.test(String(env.INDEX_LOG ?? "").trim());
 
 export function searchIndexFromEnv(env, source) {
   if (!env.SEARCH || typeof env.SEARCH.prepare !== "function") return null;
   const log = indexLogOn(env) && isBucket(env.VAULT) ? new IndexLog(new Vault(env.VAULT), source) : null;
-  return new SearchIndex(env.SEARCH, log);
+  return new SearchIndex(env.SEARCH, log, new ChangeLog(env.SEARCH, "external"));
 }
 
 const isLogNote = (path) => path === INDEX_LOG_PATH;
 
 export class SearchIndex {
-  /** `log`: an optional IndexLog that gets one line per index event. */
-  constructor(db, log = null) {
+  /**
+   * `log`: an optional IndexLog that gets one line per index event.
+   * `changes`: an optional ChangeLog that reconciles log external changes to.
+   */
+  constructor(db, log = null, changes = null) {
     this.db = db;
     this.log = log;
+    this.changes = changes;
   }
 
   async note(...messages) {
@@ -205,9 +215,12 @@ export class SearchIndex {
   async reconcileRun(vault, maxFiles, now) {
     await this.ensureSchema();
     await this.backfillCompanions();
+    // Until one run has covered the vault, every file looks new: log external changes only after that.
+    const logExternal = Boolean(this.changes && (await this.status())?.built);
     // Snapshot the index before listing, so a file written meanwhile is never taken for deleted.
-    const { results } = await this.db.prepare("SELECT path, etag FROM files").all();
+    const { results } = await this.db.prepare("SELECT path, etag, size FROM files").all();
     const known = new Map(results.map((r) => [r.path, r.etag]));
+    const knownSize = new Map(results.map((r) => [r.path, r.size]));
     const listed = (await vault.listAll()).filter((f) => !isLogNote(f.path));
 
     const changed = listed.filter((f) => known.get(f.path) !== f.version);
@@ -219,6 +232,7 @@ export class SearchIndex {
     }
 
     const lines = gone.map(([path]) => `removed ${path}`);
+    const external = gone.map(([path, etag]) => ({ op: "delete", path, old_etag: etag, size: knownSize.get(path) }));
     const todo = changed.slice(0, maxFiles);
     let indexed = 0;
     for (let i = 0; i < todo.length; i += CHUNK) {
@@ -227,6 +241,14 @@ export class SearchIndex {
       if (stmts.length) await this.db.batch(stmts);
       indexed += batch.length;
       lines.push(...batch.map(({ file }) => `indexed ${file.path}`));
+      for (const { file } of batch) {
+        const old = known.get(file.path);
+        external.push({ op: old === undefined ? "create" : "update", path: file.path, old_etag: old, new_etag: file.etag, size: file.size });
+      }
+    }
+    if (logExternal) {
+      const logged = await this.changes.recordExternal(external);
+      if (logged) lines.push(`change log: ${logged} change(s) made outside the Workers`);
     }
 
     const pending = changed.length - todo.length;

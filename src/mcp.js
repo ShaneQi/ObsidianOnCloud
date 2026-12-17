@@ -12,7 +12,7 @@ export const INSTRUCTIONS =
   "read_file and write_file handle any other file (images, PDFs); for a large upload, create_upload_link gives a one-time URL to send it with curl or a browser. " +
   "Edits reach devices on their next sync, and a device that edited the same note before syncing may keep its " +
   "own copy: tell the user what you changed. Every change keeps the previous text; use list_note_versions and " +
-  "restore_note_version to undo. move_note updates links to the moved file in other notes. Confirm deletions with the user. " +
+  "restore_note_version to undo; list_changes shows what changed in the vault, when and from where. move_note updates links to the moved file in other notes. Confirm deletions with the user. " +
   "search_notes finds notes containing every word of the query anywhere in the vault; device edits synced by the " +
   "Vault Merge Sync plugin reach it at once; it holds the text of .md, .txt and .canvas files and only the names of others. " +
   "Every other file gets a companion note ('X.pdf' -> 'X.pdf.md', front matter `companion: true`) that holds its content: " +

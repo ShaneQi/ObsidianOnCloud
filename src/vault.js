@@ -12,8 +12,8 @@
 // This is the only module that calls the R2 binding. The MCP tools, the sync
 // API, the web editor, upload links, the cron, the search index and the index
 // log all go through a Vault, so every create, replace, move and delete keeps
-// its .history/ copy, checks its etag and updates the search index in one place
-// (#commit, move and #erase).
+// its .history/ copy, checks its etag, updates the search index and logs the
+// change (change-log.js) in one place (#commit, move and #erase).
 import { UserError } from "./errors.js";
 import { contentType, isTextFile } from "./content-types.js";
 import { INDEX_LOG_PATH } from "./index-log.js";
@@ -111,11 +111,16 @@ async function listVisibleObjects(bucket) {
 export class Vault {
   #bucket;
 
-  /** `index`: an optional SearchIndex, updated after every change made here. */
-  constructor(bucket, now = () => new Date(), index = null) {
+  /**
+   * `index`: an optional SearchIndex, updated after every change made here.
+   * `changes`: an optional ChangeLog (change-log.js), labelled with the
+   * caller's entry point, that gets one row per change made here.
+   */
+  constructor(bucket, now = () => new Date(), index = null, changes = null) {
     this.#bucket = bucket;
     this.now = now;
     this.index = index;
+    this.changes = changes;
   }
 
   /**
@@ -129,6 +134,11 @@ export class Vault {
     } catch (e) {
       console.warn(`search index update failed (the next reconcile fixes it): ${e?.message ?? e}`);
     }
+  }
+
+  /** Logs a change made here. Never fails the change itself (ChangeLog.record doesn't throw). */
+  async logChange(change) {
+    if (this.changes) await this.changes.record({ at: this.now().toISOString(), ...change });
   }
 
   /** Seconds, as a string, as Remotely Save stores `mtime`: `mtime` if given, else now. */
@@ -245,24 +255,25 @@ export class Vault {
     return { ...info(o), mimeType: contentType(path), bytes: new Uint8Array(await o.arrayBuffer()) };
   }
 
-  /** Copies the current object to .history/ before it changes. */
+  /** Copies the current object to .history/ before it changes. Returns the copy's id (as list_note_versions gives it). */
   async backup(o, body, reason) {
     const stamp = `${this.now().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}`;
     await this.#bucket.put(`${HISTORY_PREFIX}${o.key}/${stamp}`, body, {
       httpMetadata: o.httpMetadata,
       customMetadata: { ...o.customMetadata, reason, version: o.etag },
     });
+    return stamp;
   }
 
   /**
    * The one place a file is created or replaced: keeps `current` (if any) in
    * .history/ labelled `reason` (`old`: its bytes or text), puts `content` on
    * the etag condition (no current file: the path must still be free) and
-   * updates the search index. Null when the condition failed because someone
-   * wrote meanwhile. A change log would hook in beside the reindex.
+   * updates the search index and the change log. Null when the condition
+   * failed because someone wrote meanwhile.
    */
   async #commit(path, content, current, { reason, old, mtime, httpMetadata, text } = {}) {
-    if (current) await this.backup(current, old, reason);
+    const history = current ? await this.backup(current, old, reason) : null;
     const put = await this.#bucket.put(path, content, {
       httpMetadata: httpMetadata ?? { contentType: contentType(path) },
       customMetadata: this.meta(current?.customMetadata?.ctime, mtime),
@@ -270,6 +281,9 @@ export class Vault {
     });
     if (!put) return null;
     await this.reindex((ix) => ix.upsert(info(put), text !== undefined ? text : indexText(path, content)));
+    await this.logChange({
+      op: current ? "update" : "create", path, old_etag: current?.etag, new_etag: put.etag, size: put.size, reason, history,
+    });
     return put;
   }
 
@@ -333,7 +347,7 @@ export class Vault {
     const secs = this.stamp(mtime);
     for (let n = 1; n <= 100; n++) {
       const target = n === 1 ? safe : `${stem} ${n}${ext}`;
-      const put = await this.#commit(target, content, null, { mtime: secs });
+      const put = await this.#commit(target, content, null, { mtime: secs, reason: "safe-name" });
       if (put) return { ...info(put), renamed_from: path, mtime: Number(secs) }; // else taken: try the next number
     }
     throw new UserError(`NO_FREE_NAME: '${safe}' and 99 numbered names are taken`);
@@ -420,12 +434,13 @@ export class Vault {
       onlyIf: new Headers({ "If-None-Match": "*" }),
     });
     if (!put) throw new UserError(`EXISTS: '${to}' already exists`);
-    await this.backup(src, body, "move");
+    const history = await this.backup(src, body, "move");
     await this.#bucket.delete(from);
     await this.reindex(async (ix) => {
       await ix.remove(from);
       await ix.upsert(info(put), isTextFile(to) ? new TextDecoder().decode(body) : null);
     });
+    await this.logChange({ op: "move", path: from, new_path: to, old_etag: src.etag, new_etag: put.etag, size: put.size, reason: "move", history });
     let result = { ...info(put), from, ...named };
     if (!plan) return result;
 
@@ -491,15 +506,15 @@ export class Vault {
    * `reason`, deletes it and updates the index. R2's delete takes no etag
    * condition, so the etag is checked once more right before the delete (a
    * head, after the .history/ copy); a change in the moment between that check
-   * and the delete is the only window left. A change log would hook in beside
-   * the reindex.
+   * and the delete is the only window left. Then logs the change.
    */
   async #erase(path, current, reason) {
-    await this.backup(current, await current.arrayBuffer(), reason);
+    const history = await this.backup(current, await current.arrayBuffer(), reason);
     const latest = await this.#bucket.head(path);
     if (latest?.etag !== current.etag) throw new Conflict(path, latest?.etag ?? null, "while deleting");
     await this.#bucket.delete(path);
     await this.reindex((ix) => ix.remove(path));
+    await this.logChange({ op: "delete", path, old_etag: current.etag, size: current.size, reason, history });
   }
 
   /** Deletes a file (delete_note). With `version`, only if the file still has it. */

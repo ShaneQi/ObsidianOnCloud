@@ -7,6 +7,7 @@
 // condition, .history/ backup, index update), with If-None-Match: * for a new
 // file or If-Match for a replace, so each link works once.
 import { searchIndexFromEnv } from "./search-index.js";
+import { changeLogFromEnv } from "./change-log.js";
 import { linkSecret, validSecret, verifyUploadToken } from "./upload-links.js";
 import { handleWebApi } from "./web-api.js";
 import { Vault, isBucket } from "./vault.js";
@@ -105,7 +106,7 @@ export async function handleUploadLink(request, env) {
   // The same write path as the plugin and the editor: etag condition, .history/ backup, index update.
   const res = await handleWebApi(new Request(`https://vault-api/sync/file?path=${encodeURIComponent(link.path)}`, {
     method: "PUT", headers, body: request.body, duplex: "half",
-  }), env.VAULT, index);
+  }), env.VAULT, index, undefined, changeLogFromEnv(env, "upload"));
   if (res.status === 412) return linkJson({ error: `GONE: ${usedMessage}` }, 410);
   if (!res.ok) return linkJson({ error: (await res.text()).trim() }, res.status);
   const out = await res.json();

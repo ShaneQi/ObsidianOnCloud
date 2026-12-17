@@ -10,7 +10,8 @@ and one codebase deploys three Workers that read and write it, all behind Cloudf
 | `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault, with file uploads ([web/README.md](web/README.md)) |
 
 All three write through the same code: etag checks (no blind overwrites), a copy of the
-old version in `.history/`, and an immediate update of the D1 search index.
+old version in `.history/`, an immediate update of the D1 search index, and a row in the
+change log (see "Change log" below).
 The free [Remotely Save](https://github.com/remotely-save/remotely-save) plugin also
 works against the bucket, without merging (see "Remotely Save" below).
 
@@ -19,7 +20,8 @@ MCP tools:
 - **Read tools:** `list_notes`, `read_note`, `search_notes`, `list_note_versions`, `read_note_version`,
   `reindex_search` (one search index batch; works with writes off), `list_companion_work` (see
   "Companion notes" below), `read_file` (any file up to
-  25 MB: images come back as an MCP image, other files as an embedded resource blob)
+  25 MB: images come back as an MCP image, other files as an embedded resource blob),
+  `list_changes` (the change log, see below)
 - **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
   `replace_in_note`, `move_note`, `delete_note`, `restore_note_version`, `write_file` (any file
   up to 25 MB from base64), `create_upload_link` (a one-time link for uploading one file up
@@ -91,6 +93,39 @@ the editor's rebuild), failures, and writes that had to create missing tables fi
   one line).
 - Turn it off by setting the variable `INDEX_LOG=false` on a Worker (unset means on). Each of the
   three Workers reads its own, so set it on all three to stop logging entirely.
+
+### Change log
+
+Every create, update, delete and move of a vault file gets one row in the D1 table `changes`
+(same database as the search index, [`src/change-log.js`](src/change-log.js)); reads are not
+logged. `list_changes` reads it, newest first, filtered by `path`, `folder`, `source`, `op`,
+`since`/`until` and `limit`.
+
+| Column | |
+|---|---|
+| `at` | ISO time |
+| `source` | `mcp` (MCP tools), `plugin` (the sync Worker's `/sync/*`), `web` (the editor's `/api/*`), `upload` (an upload link), `cron` (the hourly name fix), `external` (see below) |
+| `op` | `create`, `update`, `delete` or `move` |
+| `path`, `new_path` | The file; for a move, where it was and where it went |
+| `old_etag`, `new_etag` | The version before and after (none before a create, none after a delete) |
+| `size` | Bytes after the change, or of the deleted file |
+| `reason` | The `.history/` label: `write`, `append`, `replace`, `links`, `restore`, `move`, `delete`, `sync`, `sync-delete`, `safe-name` |
+| `history` | The id of the `.history/` copy kept before the change: pass it with `path` to `read_note_version` or `restore_note_version` |
+
+- **Where it's written:** in `Vault` ([`src/vault.js`](src/vault.js)), right after each
+  successful R2 put or delete, beside the search index update. Each Worker passes in a log
+  labelled with its own entry point, so the plugin and the editor, which share `src/sync.js`,
+  are told apart by the Worker they came through.
+- **Changes made outside the Workers** (Remotely Save, an upload in the R2 dashboard): each
+  reconcile (the hourly cron, `reindex_search`, the plugin's and the editor's rebuild) compares
+  R2 with the search index, and what changed without the index hearing of it is logged as
+  `external`, up to an hour late. Rows a Worker already logged are skipped. Nothing is logged
+  until a reconcile has covered the whole vault once, so the first build doesn't log every file.
+- **Retention:** the hourly cron deletes rows older than 90 days.
+- Logging never fails a write: a failed insert only prints a warning. The log is never written
+  into the vault or R2.
+- **Setup:** none. Like the search tables, the table creates itself on first use (no
+  migration to run).
 
 ### Companion notes
 
@@ -394,9 +429,10 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/access.js` | Shared Access JWT verification (keep identical to the other repos) |
 | `src/mcp.js` | Stateless JSON-RPC: `initialize` (with instructions), `ping`, `tools/list`, `tools/call` |
 | `src/tools.js` | Tool definitions, argument checks, `ALLOW_WRITES`, results, per-call log line |
-| `src/vault.js` | The only module that calls R2: reads, etag-checked writes and deletes, `.history/` copies, index updates, search (index or scan) |
+| `src/vault.js` | The only module that calls R2: reads, etag-checked writes and deletes, `.history/` copies, index updates, change log rows, search (index or scan) |
 | `src/sync.js` | Sync API for the ObsidianVaultSync plugin: HTTP mapping onto Vault (manifest, conditional file read/write/delete) |
-| `src/search-index.js` | D1 schema, index updates, cron reconcile, FTS queries |
+| `src/search-index.js` | D1 schema, index updates, cron reconcile (logs `external` changes), FTS queries |
+| `src/change-log.js` | `changes` table: one row per create, update, delete or move; `list_changes`; 90-day prune |
 | `src/reindex.js` | One rebuild batch, shared by the cron, `reindex_search`, `/sync/reindex` and the editor |
 | `src/index-log.js` | Appends index events to `Agents/Index logs.md` |
 | `src/companions.js` | `companions` table and `list_companion_work` |

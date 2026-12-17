@@ -8,6 +8,7 @@
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { handleMcp } from "./mcp.js";
 import { searchIndexFromEnv } from "./search-index.js";
+import { changeLogFromEnv } from "./change-log.js";
 import { MIN_SECRET_LENGTH, validSecret } from "./upload-links.js";
 import { UPLOAD_PREFIX, handleUploadLink } from "./upload-route.js";
 import { isBucket } from "./vault.js";
@@ -83,6 +84,10 @@ export default {
       return new Response("Method not allowed\n", { status: 405, headers: { Allow: "POST" } });
     }
     // Upload links point back at this Worker's own address.
-    return handleMcp(request, { ...settings, origin: new URL(request.url).origin }, { bucket: env.VAULT, index: searchIndex(env) });
+    return handleMcp(request, { ...settings, origin: new URL(request.url).origin }, {
+      bucket: env.VAULT,
+      index: searchIndex(env),
+      changes: changeLogFromEnv(env, "mcp"),
+    });
   },
 };
