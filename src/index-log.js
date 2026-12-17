@@ -6,7 +6,7 @@
 //   - 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
 //
 // Rules that keep it from causing trouble:
-// - It is written straight to R2, not through Vault.write: no .history/ copy
+// - It is written with Vault.writeInternal, not Vault.write: no .history/ copy
 //   and no index update, so writing the log never logs again.
 // - The index skips this path everywhere (cron, sync, MCP, web), so a device
 //   or an edit can't make it an index event either. search_notes won't find it.
@@ -47,9 +47,9 @@ export function appendLines(current, lines) {
 }
 
 export class IndexLog {
-  /** `source`: who is logging (mcp, sync, web, cron, ...). */
-  constructor(bucket, source, { now = () => new Date(), path = INDEX_LOG_PATH, sleep } = {}) {
-    this.bucket = bucket;
+  /** `vault`: a Vault (vault.js) to write through; `source`: who is logging (mcp, sync, web, cron, ...). */
+  constructor(vault, source, { now = () => new Date(), path = INDEX_LOG_PATH, sleep } = {}) {
+    this.vault = vault;
     this.source = source;
     this.now = now;
     this.path = path;
@@ -58,7 +58,7 @@ export class IndexLog {
 
   /** Same log, another source label. */
   as(source) {
-    return new IndexLog(this.bucket, source, { now: this.now, path: this.path, sleep: this.sleep });
+    return new IndexLog(this.vault, source, { now: this.now, path: this.path, sleep: this.sleep });
   }
 
   /** Appends one line per message. Never throws. */
@@ -68,13 +68,13 @@ export class IndexLog {
     const lines = messages.map((m) => `- ${at} · ${this.source} · ${oneLine(m)}`);
     try {
       for (let i = 0; i < ATTEMPTS; i++) {
-        const cur = await this.bucket.get(this.path);
-        const text = appendLines(cur ? await cur.text() : null, lines);
-        const secs = String(this.now().getTime() / 1000);
-        const put = await this.bucket.put(this.path, text, {
-          httpMetadata: { contentType: "text/markdown; charset=utf-8" },
-          customMetadata: { mtime: secs, ctime: cur?.customMetadata?.ctime ?? secs },
-          onlyIf: cur ? { etagMatches: cur.etag } : new Headers({ "If-None-Match": "*" }),
+        const cur = await this.vault.readInternal(this.path);
+        const text = appendLines(cur ? cur.content : null, lines);
+        const put = await this.vault.writeInternal(this.path, text, {
+          etag: cur ? cur.etag : null,
+          mtime: String(this.now().getTime() / 1000),
+          ctime: cur?.ctime,
+          contentType: "text/markdown; charset=utf-8",
         });
         if (put) return;
         await this.sleep(20 + Math.random() * 80 * (i + 1)); // someone else appended: read again

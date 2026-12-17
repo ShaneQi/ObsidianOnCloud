@@ -13,11 +13,12 @@
 // A failed condition answers 412 with {"etag": <current etag or null>}.
 // Every overwrite and delete first copies the old version to .history/, as
 // MCP edits do, so list_note_versions covers sync changes too, and every
-// change updates the D1 search index at once when there is one.
+// change updates the D1 search index at once when there is one. All of it is
+// done by Vault (vault.js), the same code the MCP tools use; this file only
+// maps HTTP to it.
 import { UserError } from "./errors.js";
-import { isTextFile } from "./search-index.js";
-import { Vault, contentType, isHidden, normalizePath } from "./vault.js";
-import { isBadPath, safePath } from "./names.js";
+import { Conflict, Vault, isHidden, normalizePath } from "./vault.js";
+import { isBadPath } from "./names.js";
 
 const json = (body, status = 200, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
@@ -37,49 +38,7 @@ function syncPath(url) {
   return path;
 }
 
-const precondition = (current) => json({ error: "CHANGED", etag: current?.etag ?? null }, 412);
-
-export async function manifest(bucket) {
-  const files = [];
-  let cursor;
-  do {
-    const res = await bucket.list({ cursor, include: ["customMetadata"], limit: 1000 });
-    for (const o of res.objects) {
-      if (o.key.endsWith("/") || isHidden(o.key)) continue;
-      const mtime = Number(o.customMetadata?.mtime);
-      files.push({ path: o.key, etag: o.etag, size: o.size, mtime: Number.isFinite(mtime) ? mtime : o.uploaded.getTime() / 1000 });
-    }
-    cursor = res.truncated ? res.cursor : undefined;
-  } while (cursor);
-  return { files };
-}
-
-/**
- * A new file whose name some devices can't create (":" from a Mac, for
- * example) is stored under a safe name instead ("-" for each bad character,
- * then " 2", " 3"… if that is taken). The response's `path` and
- * `renamed_from` say so. An older plugin that sent it then sees its old name
- * gone from the server on its next run, moves its copy to the trash and
- * downloads the new name, so every device ends up with the safe name.
- */
-async function createRenamed(bucket, vault, path, body, mtime) {
-  const safe = safePath(path);
-  const dot = safe.lastIndexOf(".");
-  const [stem, ext] = dot > safe.lastIndexOf("/") + 1 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, ""];
-  for (let n = 1; n <= 100; n++) {
-    const target = n === 1 ? safe : `${stem} ${n}${ext}`;
-    const put = await bucket.put(target, body, {
-      httpMetadata: { contentType: contentType(target) },
-      customMetadata: { mtime, ctime: mtime },
-      onlyIf: new Headers({ "If-None-Match": "*" }),
-    });
-    if (!put) continue; // taken: try the next number
-    const text = isTextFile(target) ? new TextDecoder().decode(body) : null;
-    await vault.reindex((ix) => ix.upsert({ path: target, etag: put.etag, size: put.size, modified: put.uploaded.toISOString() }, text));
-    return json({ path: target, renamed_from: path, etag: put.etag, size: put.size, mtime: Number(mtime) }, 201, { ETag: `"${put.etag}"` });
-  }
-  return json({ error: `NO_FREE_NAME: '${safe}' and 99 numbered names are taken` }, 409);
-}
+const precondition = (etag) => json({ error: "CHANGED", etag }, 412);
 
 export async function handleSync(request, bucket, index = null, now = () => new Date()) {
   const url = new URL(request.url);
@@ -87,19 +46,19 @@ export async function handleSync(request, bucket, index = null, now = () => new 
   try {
     if (url.pathname === "/sync/manifest") {
       if (request.method !== "GET") return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET" } });
-      return json({ ...(await manifest(bucket)), server_time: now().toISOString() });
+      return json({ files: await vault.manifest(), server_time: now().toISOString() });
     }
     if (url.pathname !== "/sync/file") return new Response("Not found\n", { status: 404 });
     const path = syncPath(url);
 
     if (request.method === "GET") {
-      const o = await bucket.get(path);
-      if (!o) return json({ error: "NOT_FOUND" }, 404);
-      return new Response(await o.arrayBuffer(), {
+      const f = await vault.readKey(path, "bytes");
+      if (!f) return json({ error: "NOT_FOUND" }, 404);
+      return new Response(f.content, {
         headers: {
           "Content-Type": "application/octet-stream",
-          ETag: `"${o.etag}"`,
-          "X-Mtime": o.customMetadata?.mtime ?? String(o.uploaded.getTime() / 1000),
+          ETag: `"${f.version}"`,
+          "X-Mtime": f.mtime,
         },
       });
     }
@@ -109,35 +68,32 @@ export async function handleSync(request, bucket, index = null, now = () => new 
       const create = request.headers.get("If-None-Match")?.trim() === "*";
       if (!ifMatch && !create) return json({ error: "PRECONDITION_REQUIRED: send If-Match or If-None-Match: *" }, 428);
       const body = await request.arrayBuffer();
-      if (create && isBadPath(path)) return createRenamed(bucket, vault, path, body, mtimeFrom(request, now));
-      const current = await bucket.get(path);
-      if (create ? current : current?.etag !== ifMatch) return precondition(current);
       const mtime = mtimeFrom(request, now);
-      if (current) await vault.backup(current, await current.arrayBuffer(), "sync");
-      const put = await bucket.put(path, body, {
-        httpMetadata: { contentType: contentType(path) },
-        customMetadata: { mtime, ctime: current?.customMetadata?.ctime ?? mtime },
-        onlyIf: current ? { etagMatches: current.etag } : new Headers({ "If-None-Match": "*" }),
-      });
-      if (!put) return precondition(await bucket.head(path));
-      const text = isTextFile(path) ? new TextDecoder().decode(body) : null;
-      await vault.reindex((ix) => ix.upsert({ path, etag: put.etag, size: put.size, modified: put.uploaded.toISOString() }, text));
-      return json({ path, etag: put.etag, size: put.size, mtime: Number(mtime) }, current ? 200 : 201, { ETag: `"${put.etag}"` });
+      if (create && isBadPath(path)) {
+        // A new file whose name some devices can't create (":" from a Mac, for
+        // example) is stored under a safe name instead (Vault.createSafe). The
+        // response's `path` and `renamed_from` say so. An older plugin that sent
+        // it then sees its old name gone from the server on its next run, moves
+        // its copy to the trash and downloads the new name, so every device ends
+        // up with the safe name.
+        const f = await vault.createSafe(path, body, { mtime });
+        return json({ path: f.path, renamed_from: f.renamed_from, etag: f.version, size: f.size, mtime: f.mtime }, 201, { ETag: `"${f.version}"` });
+      }
+      const f = await vault.writeIf(path, body, { etag: create ? null : ifMatch, mtime, reason: "sync" });
+      return json({ path, etag: f.version, size: f.size, mtime: f.mtime }, f.created ? 201 : 200, { ETag: `"${f.version}"` });
     }
 
     if (request.method === "DELETE") {
       const ifMatch = unquote(request.headers.get("If-Match"));
       if (!ifMatch) return json({ error: "PRECONDITION_REQUIRED: send If-Match" }, 428);
-      const current = await bucket.get(path);
-      if (!current || current.etag !== ifMatch) return precondition(current);
-      await vault.backup(current, await current.arrayBuffer(), "sync-delete");
-      await bucket.delete(path);
-      await vault.reindex((ix) => ix.remove(path));
+      await vault.deleteIf(path, ifMatch, { reason: "sync-delete" });
       return json({ path, deleted: true });
     }
 
     return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET, PUT, DELETE" } });
   } catch (e) {
+    if (e instanceof Conflict) return precondition(e.etag);
+    if (e instanceof UserError && /^NO_FREE_NAME/.test(e.message)) return json({ error: e.message }, 409);
     if (e instanceof UserError) return json({ error: e.message }, 400);
     throw e;
   }

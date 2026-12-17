@@ -139,7 +139,7 @@ export const TOOLS = [
     { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     async ({ vault }) => {
       if (!vault.index) throw new UserError("NO_INDEX: the server has no search index (SEARCH binding missing)");
-      const s = await vault.index.reconcile(vault.bucket, { label: "reindex_search batch" });
+      const s = await vault.index.reconcile(vault, { label: "reindex_search batch" });
       const data = { files: s.files, indexed: s.indexed, removed: s.removed, pending: s.pending, done: s.pending === 0 };
       return {
         summary: data.done
@@ -167,19 +167,19 @@ export const TOOLS = [
       const status = await vault.index.status();
       if (!status?.built) throw new UserError("NOT_READY: the search index hasn't covered the whole vault yet; call reindex_search until done, then try again");
       const prefix = folderPrefix(args.folder);
-      const all = (await vault.index.companionWork(vault.bucket))
+      const all = (await vault.index.companionWork(vault))
         .filter((i) => !prefix || [i.file, i.note, i.to].some((p) => p && p.startsWith(prefix)));
       const counts = { move: 0, name_taken: 0, stale: 0, new: 0, orphan: 0 };
       for (const i of all) counts[i.type]++;
       const rulesPath = settings.companionRules ?? DEFAULT_RULES_NOTE;
-      const rulesNote = await vault.bucket.get(rulesPath);
+      const rulesNote = await vault.readKey(rulesPath);
       const items = all.slice(0, args.limit ?? 50);
       const data = {
         total: all.length,
         counts,
         items,
         rules_note: rulesPath,
-        rules: rulesNote ? await rulesNote.text() : null,
+        rules: rulesNote ? rulesNote.content : null,
         index: { synced: status.synced, pending: status.pending },
       };
       if (!rulesNote) data.warning = `The rules note '${rulesPath}' does not exist; ask the user for the rules before doing any item.`;
@@ -215,7 +215,7 @@ export const TOOLS = [
       const block = IMAGE_TYPES.has(f.mimeType) && f.size <= MAX_IMAGE_BYTES
         ? { type: "image", data, mimeType: f.mimeType }
         : { type: "resource", resource: { uri: `obsidian-vault:///${f.path.split("/").map(encodeURIComponent).join("/")}`, mimeType: f.mimeType, blob: data } };
-      const companion = await findCompanion(vault.bucket, f);
+      const companion = await findCompanion(vault, f);
       let summary = `${f.path} (${f.mimeType}, ${f.size} bytes)`;
       if (companion) {
         const hint = companion.text === "none" || companion.text === "described"
@@ -262,7 +262,7 @@ export const TOOLS = [
       const minutes = args.expires_minutes ?? 15;
       const expiresAt = new Date(Date.now() + minutes * 60_000);
       const target = current?.path ?? p;
-      const token = await signUploadToken(await linkSecret({ LINK_SECRET: settings.linkSecret, VAULT: vault.bucket }), { path: target, version: current?.version ?? null, expiresAt });
+      const token = await signUploadToken(await linkSecret(settings.linkSecret, vault), { path: target, version: current?.version ?? null, expiresAt });
       const url = `${settings.origin}${UPLOAD_PREFIX}${token}`;
       const data = {
         path: target,
@@ -315,8 +315,9 @@ export const TOOLS = [
     }),
 
   tool("delete_note", "Delete a note",
-    "Delete a note from every device. A copy is kept and can be brought back with restore_note_version.",
-    { path, version: opt(version), dry_run: dryRun }, OVERWRITE,
+    "Delete a note from every device. Needs the `version` from read_note and refuses if the note changed since. " +
+    "A copy is kept and can be brought back with restore_note_version.",
+    { path, version, dry_run: dryRun }, OVERWRITE,
     async ({ args, vault }) => {
       const r = await vault.delete(args.path, args.version, args.dry_run);
       return { summary: `${r.dry_run ? "Would delete" : "Deleted"} ${r.path}`, data: r };

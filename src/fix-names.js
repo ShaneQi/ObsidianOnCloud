@@ -8,7 +8,6 @@
 // links to the file are updated. Other files are renamed before notes, so a
 // companion's source link already points at the new name when the companion
 // itself moves.
-import { listVisible } from "./search-index.js";
 import { Vault } from "./vault.js";
 import { isBadPath, safePath } from "./names.js";
 import { INDEX_LOG_PATH } from "./index-log.js";
@@ -26,14 +25,14 @@ function freeName(path, taken) {
 
 /** Renames up to MAX_PER_RUN badly named files. Returns { renamed: [{ from, to }], failed: [{ path, error }] }. */
 export async function fixNames(bucket, index = null, now = () => new Date()) {
-  const paths = (await listVisible(bucket)).map((o) => o.key).filter((p) => p !== INDEX_LOG_PATH);
+  const vault = new Vault(bucket, now, index);
+  const paths = (await vault.listAll()).map((f) => f.path).filter((p) => p !== INDEX_LOG_PATH);
   const bad = paths.filter(isBadPath);
   const out = { renamed: [], failed: [] };
   if (!bad.length) return out;
   const isNote = (p) => (/\.md$/i.test(p) ? 1 : 0);
   bad.sort((a, b) => isNote(a) - isNote(b) || (a < b ? -1 : a > b ? 1 : 0));
   const taken = new Set(paths);
-  const vault = new Vault(bucket, now, index);
   for (const from of bad.slice(0, MAX_PER_RUN)) {
     const to = freeName(safePath(from), taken);
     try {

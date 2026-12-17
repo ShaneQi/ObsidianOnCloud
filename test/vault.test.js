@@ -42,6 +42,25 @@ test("a device edit after the read is never overwritten", async () => {
   assert.equal(new TextDecoder().decode(r2.objects.get("N.md").bytes), "from mac");
 });
 
+test("delete_note needs the version from read_note and refuses a stale one", async () => {
+  const { r2, call } = setup();
+  await call("write_note", { path: "N.md", content: "v1" });
+  const { out: n } = await call("read_note", { path: "N.md" });
+
+  assert.match((await call("delete_note", { path: "N.md" })).error, /^INVALID_ARGUMENTS: version is required/);
+  assert.match((await call("delete_note", { path: "N.md", dry_run: true })).error, /^INVALID_ARGUMENTS: version is required/);
+  assert.ok(r2.objects.has("N.md"));
+
+  await r2.device("N.md", "edited on the phone");
+  assert.match((await call("delete_note", { path: "N.md", version: n.version })).error, /^CHANGED: 'N.md' changed since version/);
+  assert.ok(r2.objects.has("N.md"));
+
+  const { out: fresh } = await call("read_note", { path: "N.md" });
+  const r = await call("delete_note", { path: "N.md", version: fresh.version });
+  assert.equal(r.error, null);
+  assert.equal(r2.objects.has("N.md"), false);
+});
+
 test("writes set Remotely Save's mtime metadata, and keep ctime", async () => {
   const { r2, call } = setup();
   await r2.put("N.md", "x", { customMetadata: { mtime: "100.5", ctime: "100.5" } });
@@ -78,7 +97,7 @@ test("dry_run writes nothing", async () => {
     ["write_note", { path: "New.md", content: "x", dry_run: true }],
     ["replace_in_note", { path: "N.md", find: "hello", replace: "bye", dry_run: true }],
     ["move_note", { from: "N.md", to: "M.md", dry_run: true }],
-    ["delete_note", { path: "N.md", dry_run: true }],
+    ["delete_note", { path: "N.md", version: n.version, dry_run: true }],
   ]) {
     const r = await call(name, args);
     assert.equal(r.error, null, name);
@@ -94,7 +113,7 @@ test("every change keeps a copy that can be listed, read and restored", async ()
   await call("append_note", { path: "N.md", text: "v2" });
   await call("replace_in_note", { path: "N.md", find: "v2", replace: "v3" });
   await call("move_note", { from: "N.md", to: "Moved.md" });
-  await call("delete_note", { path: "Moved.md" });
+  await call("delete_note", { path: "Moved.md", version: r2.objects.get("Moved.md").etag });
   assert.equal(r2.objects.has("Moved.md"), false);
 
   const { out } = await call("list_note_versions", { path: "N.md" });
@@ -112,7 +131,7 @@ test("restoring a binary file puts back the exact bytes and content type", async
   const { r2, call } = setup();
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80]);
   await r2.put("img/pic.png", png, { httpMetadata: { contentType: "image/png" } });
-  await call("delete_note", { path: "img/pic.png" });
+  await call("delete_note", { path: "img/pic.png", version: r2.objects.get("img/pic.png").etag });
   const { out } = await call("list_note_versions", { path: "img/pic.png" });
   const dry = await call("restore_note_version", { path: "img/pic.png", id: out.versions[0].id, dry_run: true });
   assert.equal(dry.out.size_after, png.length);

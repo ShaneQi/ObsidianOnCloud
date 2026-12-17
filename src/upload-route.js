@@ -9,6 +9,7 @@
 import { searchIndexFromEnv } from "./search-index.js";
 import { linkSecret, validSecret, verifyUploadToken } from "./upload-links.js";
 import { handleWebApi } from "./web-api.js";
+import { Vault, isBucket } from "./vault.js";
 
 export const UPLOAD_PREFIX = "/upload/";
 export const MAX_UPLOAD_BYTES = 50_000_000; // a Worker has 128 MB; a replace holds the old copy too
@@ -63,8 +64,9 @@ export async function handleUploadLink(request, env) {
   const url = new URL(request.url);
   const isGet = request.method === "GET" || request.method === "HEAD";
   if (!isGet && request.method !== "PUT") return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET, PUT", ...LINK_HEADERS } });
-  if (!env.VAULT || typeof env.VAULT.get !== "function") return linkJson({ error: "Server is missing the VAULT R2 bucket binding." }, 500);
-  const secret = await linkSecret(env);
+  if (!isBucket(env.VAULT)) return linkJson({ error: "Server is missing the VAULT R2 bucket binding." }, 500);
+  const vault = new Vault(env.VAULT);
+  const secret = await linkSecret(env.LINK_SECRET, vault);
   if (!validSecret(secret)) return linkJson({ error: `LINK_SECRET must be at least 32 characters.` }, 500);
   let raw = "";
   try {
@@ -78,8 +80,8 @@ export async function handleUploadLink(request, env) {
       ? linkPage("Link expired", "<h1>This upload link is invalid or has expired</h1><p>Ask for a new one.</p>", 410)
       : linkJson({ error: "GONE: this upload link is invalid or has expired" }, 410);
   }
-  const current = await env.VAULT.head(link.path);
-  const spent = link.version ? current?.etag !== link.version : Boolean(current);
+  const current = await vault.stat(link.path);
+  const spent = link.version ? current?.version !== link.version : Boolean(current);
   const usedMessage = `${link.path} ${link.version ? "changed" : "exists"} since the link was made: this link was already used`;
 
   if (isGet) {

@@ -12,6 +12,7 @@ import { searchIndexFromEnv } from "./search-index.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
 import { fixNames } from "./fix-names.js";
+import { Vault, isBucket } from "./vault.js";
 
 const searchIndex = (env, source = "sync") => searchIndexFromEnv(env, source);
 
@@ -28,7 +29,7 @@ export async function reconcile(env) {
     return null;
   }
   const started = Date.now();
-  const stats = await index.reconcile(env.VAULT);
+  const stats = await index.reconcile(new Vault(env.VAULT));
   console.log(
     `search index: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ` +
     `${stats.pending} pending (${Date.now() - started} ms)`,
@@ -60,7 +61,7 @@ export default {
 
     const config = accessConfig(env);
     if (!config) return text("Server is missing its Cloudflare Access settings (CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).\n", 500);
-    if (!env.VAULT || typeof env.VAULT.get !== "function") return text("Server configuration error: the VAULT R2 bucket binding is missing\n", 500);
+    if (!isBucket(env.VAULT)) return text("Server configuration error: the VAULT R2 bucket binding is missing\n", 500);
 
     const token = accessToken(request);
     if (!token) return new Response("Unauthorized\n", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });

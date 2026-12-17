@@ -11,7 +11,7 @@
 // text, rowid = files.id). `meta` holds the last reconcile's numbers.
 // A row is only replaced by an equal or newer R2 upload time, so a slow cron
 // run never overwrites what a later server write indexed.
-import { isHidden } from "./vault.js";
+import { Vault, isBucket } from "./vault.js";
 import { isTextFile } from "./content-types.js";
 import { companionInfo, findWork } from "./companions.js";
 import { INDEX_LOG_PATH, IndexLog } from "./index-log.js";
@@ -43,7 +43,7 @@ export const indexLogOn = (env) => !/^(false|off|no|0)$/i.test(String(env.INDEX_
 
 export function searchIndexFromEnv(env, source) {
   if (!env.SEARCH || typeof env.SEARCH.prepare !== "function") return null;
-  const log = indexLogOn(env) && env.VAULT && typeof env.VAULT.put === "function" ? new IndexLog(env.VAULT, source) : null;
+  const log = indexLogOn(env) && isBucket(env.VAULT) ? new IndexLog(new Vault(env.VAULT), source) : null;
   return new SearchIndex(env.SEARCH, log);
 }
 
@@ -128,17 +128,17 @@ export class SearchIndex {
 
   /**
    * The companion work list (companions.js findWork). The file side is a live
-   * listing of `bucket`, so a file uploaded a second ago is in it whether or
-   * not the index caught it; the note side is the `companions` table (front
-   * matter only lives in the index). Without a bucket, the index's `files`
-   * table stands in for the listing.
+   * listing of `vault` (a Vault), so a file uploaded a second ago is in it
+   * whether or not the index caught it; the note side is the `companions`
+   * table (front matter only lives in the index). Without a vault, the
+   * index's `files` table stands in for the listing.
    */
-  async companionWork(bucket) {
+  async companionWork(vault) {
     await this.ensureSchema();
     await this.backfillCompanions();
     const [files, { results: companions }] = await Promise.all([
-      bucket
-        ? listVisible(bucket).then((objs) => objs.map((o) => ({ path: o.key, etag: o.etag })))
+      vault
+        ? vault.listAll().then((files) => files.map((f) => ({ path: f.path, etag: f.version })))
         : this.db.prepare("SELECT path, etag FROM files").all().then((r) => r.results),
       this.db.prepare("SELECT path, source, source_etag, orphan FROM companions").all(),
     ]);
@@ -185,14 +185,14 @@ export class SearchIndex {
   }
 
   /**
-   * Brings the index in line with the bucket. Reads at most `maxFiles`
+   * Brings the index in line with the vault (a Vault). Reads at most `maxFiles`
    * changed files from R2 per run (the rest wait for the next run), so a run
    * stays inside the free plan's per-invocation limits.
    */
-  async reconcile(bucket, { maxFiles = 200, now = () => new Date(), label = "run" } = {}) {
+  async reconcile(vault, { maxFiles = 200, now = () => new Date(), label = "run" } = {}) {
     const started = Date.now();
     try {
-      const { stats, lines } = await this.reconcileRun(bucket, maxFiles, now);
+      const { stats, lines } = await this.reconcileRun(vault, maxFiles, now);
       await this.note(...lines,
         `${label}: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ${stats.pending} pending (${Date.now() - started} ms)`);
       return stats;
@@ -202,16 +202,16 @@ export class SearchIndex {
     }
   }
 
-  async reconcileRun(bucket, maxFiles, now) {
+  async reconcileRun(vault, maxFiles, now) {
     await this.ensureSchema();
     await this.backfillCompanions();
     // Snapshot the index before listing, so a file written meanwhile is never taken for deleted.
     const { results } = await this.db.prepare("SELECT path, etag FROM files").all();
     const known = new Map(results.map((r) => [r.path, r.etag]));
-    const listed = (await listVisible(bucket)).filter((o) => !isLogNote(o.key));
+    const listed = (await vault.listAll()).filter((f) => !isLogNote(f.path));
 
-    const changed = listed.filter((o) => known.get(o.key) !== o.etag);
-    const present = new Set(listed.map((o) => o.key));
+    const changed = listed.filter((f) => known.get(f.path) !== f.version);
+    const present = new Set(listed.map((f) => f.path));
     const gone = [...known].filter(([path]) => !present.has(path));
 
     for (let i = 0; i < gone.length; i += 50) {
@@ -222,7 +222,7 @@ export class SearchIndex {
     const todo = changed.slice(0, maxFiles);
     let indexed = 0;
     for (let i = 0; i < todo.length; i += CHUNK) {
-      const batch = (await Promise.all(todo.slice(i, i + CHUNK).map((o) => readForIndex(bucket, o)))).filter(Boolean);
+      const batch = (await Promise.all(todo.slice(i, i + CHUNK).map((f) => readForIndex(vault, f)))).filter(Boolean);
       const stmts = batch.flatMap(({ file, text }) => this.upsertStatements(file, text));
       if (stmts.length) await this.db.batch(stmts);
       indexed += batch.length;
@@ -343,29 +343,11 @@ export function parseQuery(query) {
   return terms;
 }
 
-/** Every visible file. Skips hidden top-level folders (.history/, .obsidian/) without listing them. */
-export async function listVisible(bucket) {
-  const out = [];
-  const walk = async (prefix, delimiter) => {
-    let cursor;
-    do {
-      const res = await bucket.list({ prefix, delimiter, cursor, limit: 1000 });
-      for (const o of res.objects) if (!o.key.endsWith("/") && !isHidden(o.key)) out.push(o);
-      for (const p of res.delimitedPrefixes ?? []) if (!isHidden(p.slice(0, -1))) await walk(p, undefined);
-      cursor = res.truncated ? res.cursor : undefined;
-    } while (cursor);
-  };
-  await walk("", "/");
-  return out;
-}
-
-async function readForIndex(bucket, listed) {
-  const file = { path: listed.key, etag: listed.etag, size: listed.size, modified: listed.uploaded.toISOString() };
-  if (!isTextFile(listed.key) || listed.size > MAX_INDEXED_BYTES) return { file, text: null };
-  const o = await bucket.get(listed.key);
-  if (!o) return null; // deleted since the listing; the next run drops it
-  return {
-    file: { path: o.key, etag: o.etag, size: o.size, modified: o.uploaded.toISOString() },
-    text: await o.text(),
-  };
+/** A listed file (Vault.listAll) with its text when the index holds text for it. */
+async function readForIndex(vault, listed) {
+  const file = { path: listed.path, etag: listed.version, size: listed.size, modified: listed.modified };
+  if (!isTextFile(listed.path) || listed.size > MAX_INDEXED_BYTES) return { file, text: null };
+  const f = await vault.readKey(listed.path);
+  if (!f) return null; // deleted since the listing; the next run drops it
+  return { file: { path: f.path, etag: f.version, size: f.size, modified: f.modified }, text: f.content };
 }

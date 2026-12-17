@@ -4,6 +4,7 @@ import worker from "../src/index.js";
 import syncWorker, { reconcile } from "../src/sync-worker.js";
 import { SearchIndex, parseQuery } from "../src/search-index.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
+import { Vault } from "../src/vault.js";
 import { FakeD1 } from "./helpers/fake-d1.js";
 import { ACCESS_ENV, TOKEN } from "./helpers/access.js";
 
@@ -126,7 +127,7 @@ test("device edits, new notes and deletions are picked up; unchanged notes aren'
 });
 
 test("writes through the server are searchable at once", async () => {
-  const { call, paths, sync } = setup();
+  const { r2, call, paths, sync } = setup();
   await sync(); // empty vault: index built
   await call("write_note", { path: "W.md", content: "written zebra" });
   assert.deepEqual(await paths("zebra"), ["W.md"]);
@@ -137,7 +138,7 @@ test("writes through the server are searchable at once", async () => {
   assert.deepEqual(await paths("okapi"), ["W.md"]);
   await call("move_note", { from: "W.md", to: "Moved/W2.md" });
   assert.deepEqual(await paths("okapi"), ["Moved/W2.md"]);
-  await call("delete_note", { path: "Moved/W2.md" });
+  await call("delete_note", { path: "Moved/W2.md", version: r2.objects.get("Moved/W2.md").etag });
   assert.deepEqual(await paths("okapi"), []);
   const { out } = await call("list_note_versions", { path: "Moved/W2.md" });
   await call("restore_note_version", { path: "Moved/W2.md", id: out.versions[0].id });
@@ -151,10 +152,10 @@ test("a large first build takes several runs; search scans until it covers every
   const { env, r2, search } = setup();
   for (let i = 0; i < 5; i++) await r2.device(`N${i}.md`, `needle ${i}`);
   const index = new SearchIndex(env.SEARCH);
-  const first = await index.reconcile(env.VAULT, { maxFiles: 3 });
+  const first = await index.reconcile(new Vault(env.VAULT), { maxFiles: 3 });
   assert.deepEqual([first.indexed, first.pending], [3, 2]);
   assert.equal((await search("needle")).source, "scan");
-  const second = await index.reconcile(env.VAULT, { maxFiles: 3 });
+  const second = await index.reconcile(new Vault(env.VAULT), { maxFiles: 3 });
   assert.deepEqual([second.indexed, second.pending], [2, 0]);
   const r = await search("needle");
   assert.equal(r.source, "index");
@@ -162,7 +163,7 @@ test("a large first build takes several runs; search scans until it covers every
 
   // Later backlogs keep the index in use and are reported.
   for (let i = 5; i < 10; i++) await r2.device(`N${i}.md`, `needle ${i}`);
-  await index.reconcile(env.VAULT, { maxFiles: 3 });
+  await index.reconcile(new Vault(env.VAULT), { maxFiles: 3 });
   const later = await search("needle");
   assert.equal(later.source, "index");
   assert.equal(later.index.pending, 2);
