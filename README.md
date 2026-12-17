@@ -165,18 +165,13 @@ companions.
   only costs one slower call). Until every such note has been read (at most 300 a call), it
   returns no items and says how many are left.
 - It sorts the work into **move** (a companion at the wrong path: its file was renamed or moved,
-  found by the same etag, or it has an older name), **name_taken** (a regular
+  found by the same etag, or its front matter names another file), **name_taken** (a regular
   note already holds the name), **stale** (the file changed, or came back after being marked
   orphan), **new** (no companion) and **orphan** (the file is gone). Moves, renaming a regular
   note out of the way (`X (note).md`) and orphan marks need no judgement, so the Worker does them
   itself (up to 30 a call) and reports them under `done`; only **new** and **stale** go to the agent.
 - Every write goes through `src/vault.js`, so it gets a `.history/` copy, a search index update
   and a change log row with source `companion`, which takes the place of a run log note.
-- Companions of `.txt`/`.canvas` files written before that rule are left alone.
-- Older companions are named `<file>.md` (`Scan.pdf.md`) or `Scan.md` next to `Scan.pdf`.
-  Until those are renamed, notes with those names are read too, and companions among them are
-  moved to `<file>.comp.md` like any other move (links to them follow). Once a run has moved them
-  all, set `LEGACY_NAMES` in `companions/src/work.js` to `false`.
 - The search index used to keep a `companions` table for the old `list_companion_work` tool; it
   now drops that table.
 

@@ -16,7 +16,7 @@ test("front matter parsing and companion info", () => {
   assert.deepEqual(companionInfo("A/x.pdf.comp.md", "---\ncompanion: true\n---\n"), { source: "A/x.pdf", source_etag: "", orphan: false }, "source defaults to the name");
   assert.equal(companionInfo("A/x.pdf.comp.md", "---\ncompanion: false\n---\n"), null);
   assert.equal(companionInfo("A/x.pdf.comp.md", "plain"), null);
-  assert.deepEqual(companionInfo("A/x.pdf.md", "---\ncompanion: true\n---\n").source, "A/x.pdf", "an older name: the source is the name without .md");
+  assert.equal(companionInfo("A/x.pdf.md", note({ source: "A/x.pdf", etag: "e" })), null, "only <file>.comp.md is a companion");
   assert.equal(companionInfo("A/x.pdf", note({ source: "A/x.pdf", etag: "e" })), null, "only notes");
 });
 
@@ -30,7 +30,6 @@ test("findWork: every case", () => {
     { path: "marked.pdf.comp.md", etag: "x" },
     { path: "back.jpg", etag: "b1" }, { path: "back.jpg.comp.md", etag: "x" },
     { path: "New folder/renamed.pdf", etag: "r1" }, { path: "old name.pdf.comp.md", etag: "x" },
-    { path: "Scan.pdf", etag: "p1" }, { path: "Scan.md", etag: "x" },
     { path: "plain note.md", etag: "x" },
   ];
   const companions = [
@@ -40,11 +39,9 @@ test("findWork: every case", () => {
     { path: "marked.pdf.comp.md", source: "marked.pdf", source_etag: "m1", orphan: true },
     { path: "back.jpg.comp.md", source: "back.jpg", source_etag: "b1", orphan: true },
     { path: "old name.pdf.comp.md", source: "old name.pdf", source_etag: "r1", orphan: false },
-    { path: "Scan.md", source: "Scan.pdf", source_etag: "p0", orphan: false },
   ];
   const w = findWork(files, companions);
   assert.deepEqual(w.map((i) => [i.type, i.note]), [
-    ["move", "Scan.md"],
     ["move", "old name.pdf.comp.md"],
     ["name_taken", "taken.docx.comp.md"],
     ["stale", "back.jpg.comp.md"],
@@ -52,20 +49,19 @@ test("findWork: every case", () => {
     ["new", "new.png.comp.md"],
     ["orphan", "gone.pdf.comp.md"],
   ]);
-  assert.deepEqual(w[1], { type: "move", note: "old name.pdf.comp.md", to: "New folder/renamed.pdf.comp.md", file: "New folder/renamed.pdf", etag: "r1", from_file: "old name.pdf", stale: false });
-  assert.deepEqual(w[0], { type: "move", note: "Scan.md", to: "Scan.pdf.comp.md", file: "Scan.pdf", etag: "p1", stale: true });
-  assert.equal(w[3].reason, "the file is back; clear orphan");
-  assert.equal(w[4].note_etag, "s1");
+  assert.deepEqual(w[0], { type: "move", note: "old name.pdf.comp.md", to: "New folder/renamed.pdf.comp.md", file: "New folder/renamed.pdf", etag: "r1", from_file: "old name.pdf", stale: false });
+  assert.equal(w[2].reason, "the file is back; clear orphan");
+  assert.equal(w[3].note_etag, "s1");
 });
 
 test("findWork: short links resolve next to the note", () => {
-  const files = [{ path: "H/T/scan.pdf", etag: "p1" }, { path: "H/T/scan.md", etag: "x" }, { path: "H/T/old.png.comp.md", etag: "x" }];
+  const files = [{ path: "H/T/scan.pdf", etag: "p1" }, { path: "H/T/x.pdf.comp.md", etag: "x" }, { path: "H/T/old.png.comp.md", etag: "x" }];
   const w = findWork(files, [
-    { path: "H/T/scan.md", source: "scan.pdf", source_etag: "", orphan: false },
+    { path: "H/T/x.pdf.comp.md", source: "scan.pdf", source_etag: "", orphan: false },
     { path: "H/T/old.png.comp.md", source: "old.png", source_etag: "z", orphan: false },
   ]);
   assert.deepEqual(w.map((i) => [i.type, i.note, i.to, i.file]), [
-    ["move", "H/T/scan.md", "H/T/scan.pdf.comp.md", "H/T/scan.pdf"],
+    ["move", "H/T/x.pdf.comp.md", "H/T/scan.pdf.comp.md", "H/T/scan.pdf"],
     ["orphan", "H/T/old.png.comp.md", undefined, "H/T/old.png"],
   ]);
 });
@@ -93,26 +89,5 @@ test("candidateNotes: a companion has one name, <file>.comp.md", () => {
     "Scan.pdf", "Scan.pdf.comp.md", "a.png.comp.md", "b.txt.comp.md", "c.md.comp.md", "Meeting 2.5.md", "notes.comp.md",
     "Docs/.comp.md", "Scan.md", "Old.pdf.md", "Daily/2026-12-16.md",
   ];
-  assert.deepEqual(candidateNotes(paths, { legacy: false }), ["Scan.pdf.comp.md", "a.png.comp.md"]);
-  // Older names are read too, only so they can be moved to the new name.
-  assert.deepEqual(candidateNotes(paths), ["Scan.pdf.comp.md", "a.png.comp.md", "Meeting 2.5.md", "Scan.md", "Old.pdf.md"]);
-});
-
-test("findWork: companions with an older name are moved to <file>.comp.md", () => {
-  const files = [
-    { path: "a.pdf", etag: "a1" }, { path: "a.pdf.md", etag: "x" },
-    { path: "b.png", etag: "b1" }, { path: "b.md", etag: "x" },
-    { path: "c.jpg", etag: "c1" }, { path: "c.jpg.md", etag: "x" }, { path: "c.jpg.comp.md", etag: "y" },
-  ];
-  const w = findWork(files, [
-    { path: "a.pdf.md", source: "a.pdf", source_etag: "a1", orphan: false },
-    { path: "b.md", source: "b.png", source_etag: "old", orphan: false },
-    { path: "c.jpg.md", source: "c.jpg", source_etag: "c1", orphan: false },
-    { path: "c.jpg.comp.md", source: "c.jpg", source_etag: "c1", orphan: false },
-  ]);
-  // c.jpg already has its .comp.md note; the older one is a duplicate and is left alone.
-  assert.deepEqual(w.map((i) => [i.type, i.note, i.to, i.stale]), [
-    ["move", "a.pdf.md", "a.pdf.comp.md", false],
-    ["move", "b.md", "b.png.comp.md", true],
-  ]);
+  assert.deepEqual(candidateNotes(paths), ["Scan.pdf.comp.md", "a.png.comp.md"]);
 });

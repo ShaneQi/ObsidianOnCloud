@@ -138,21 +138,15 @@ test("moves, orphan marks and regular notes in the way are done without the agen
   assert.equal(again.total, 1);
 });
 
-test("companions with an older name are moved to <file>.comp.md", async () => {
+test("notes with other names are never companions", async () => {
   const { r2, work, text } = setup();
   await r2.device("a.pdf", "pdf");
-  await r2.device("a.pdf.md", "---\ncompanion: true\nsource: \"[[a.pdf]]\"\nsource_etag: x\n---\nOld text.");
-  await r2.device("b.png", "png");
-  await r2.device("b.md", "---\ncompanion: true\nsource: \"[[b.png]]\"\n---\nAbout b.");
+  await r2.device("a.pdf.md", "---\ncompanion: true\nsource: \"[[a.pdf]]\"\n---\nOld text.");
   await r2.device("Meeting 2.5.md", "a regular note");
-  await r2.device("links.md", "See [[a.pdf.md]].");
   const w = await work();
-  assert.deepEqual(w.done.moved.map((m) => [m.from, m.to]).sort(), [["a.pdf.md", "a.pdf.comp.md"], ["b.md", "b.png.comp.md"]]);
-  assert.match(await text("a.pdf.comp.md"), /Old text\./);
-  assert.equal(r2.objects.has("a.pdf.md"), false);
-  assert.equal(await text("links.md"), "See [[a.pdf.comp.md]].", "links to the old name follow the move");
-  assert.equal(await text("Meeting 2.5.md"), "a regular note");
-  assert.deepEqual(w.items.map((i) => [i.type, i.file]).sort(), [["stale", "a.pdf"], ["stale", "b.png"]], "old versions, so both are rewritten");
+  assert.deepEqual(w.items.map((i) => [i.type, i.file]), [["new", "a.pdf"]]);
+  assert.equal(w.done, undefined);
+  assert.match(await text("a.pdf.md"), /Old text\./, "left as it is");
 });
 
 test("what the agent sends is checked", async () => {
