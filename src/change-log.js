@@ -7,7 +7,8 @@
 //   the search index update. Each Worker passes in a ChangeLog labelled with
 //   its entry point (`source`): "mcp" (MCP tools), "plugin" (the sync Worker's
 //   /sync/*), "web" (the web editor's /api/*), "upload" (one-time upload links)
-//   and "cron" (the hourly name fix). The plugin and the web editor share
+//   "cron" (the hourly name fix) and "companion" (the companion Worker,
+//   companions/). The plugin and the web editor share
 //   sync.js but run on different Workers, so each Worker names itself.
 // - SearchIndex.reconcile (search-index.js), which compares R2 with the index:
 //   whatever changed in R2 without going through a Worker (Remotely Save, an R2
@@ -19,7 +20,7 @@
 import { UserError } from "./errors.js";
 
 export const RETENTION_DAYS = 90;
-export const SOURCES = ["mcp", "plugin", "web", "upload", "cron", "external"];
+export const SOURCES = ["mcp", "plugin", "web", "upload", "cron", "external", "companion"];
 export const OPS = ["create", "update", "delete", "move"];
 
 const SCHEMA = [

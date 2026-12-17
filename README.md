@@ -1,15 +1,16 @@
 # ObsidianVaultMCP
 
 A free cloud home for an Obsidian vault on Cloudflare: the vault lives in an R2 bucket,
-and one codebase deploys three Workers that read and write it, all behind Cloudflare Access:
+and one codebase deploys four Workers that read and write it, all behind Cloudflare Access:
 
 | Worker | Hostname | For |
 |---|---|---|
 | `obsidian-vault-mcp` | obsidian-vault-mcp.shaneqi.com | An MCP server for Claude (`/mcp`); follows [MCPGuideline](https://github.com/ShaneQi/MCPGuideline) |
 | `obsidian-vault-sync` | obsidian-vault-sync.shaneqi.com | The sync API (`/sync/*`) for the [ObsidianVaultSync](https://github.com/ShaneQi/ObsidianVaultSync) plugin on each device, plus the hourly search index cron |
 | `obsidian-vault-web` | obsidian-vault-web.shaneqi.com | A browser editor for the vault, with file uploads ([web/README.md](web/README.md)) |
+| `obsidian-vault-companions` | its own hostname (to set up) | A small MCP server for the agent that writes companion notes (see "Companion notes" below) |
 
-All three write through the same code: etag checks (no blind overwrites), a copy of the
+All four write through the same code: etag checks (no blind overwrites), a copy of the
 old version in `.history/`, an immediate update of the D1 search index, and a row in the
 change log (see "Change log" below).
 The free [Remotely Save](https://github.com/remotely-save/remotely-save) plugin also
@@ -18,8 +19,7 @@ works against the bucket, without merging (see "Remotely Save" below).
 MCP tools:
 
 - **Read tools:** `list_notes`, `read_note`, `search_notes`, `list_note_versions`, `read_note_version`,
-  `reindex_search` (one search index batch; works with writes off), `list_companion_work` (see
-  "Companion notes" below), `read_file` (any file up to
+  `reindex_search` (one search index batch; works with writes off), `read_file` (any file up to
   25 MB: images come back as an MCP image, other files as an embedded resource blob),
   `list_changes` (the change log, see below)
 - **Write tools** (only with `ALLOW_WRITES=true`): `write_note`, `append_note`,
@@ -81,7 +81,7 @@ logged, and the log is never written into the vault or R2.
 | `path`, `new_path` | The file; for a move, where it was and where it went |
 | `old_etag`, `new_etag` | The version before and after (none before a create, none after a delete) |
 | `size` | Bytes after the change, or of the deleted file |
-| `reason` | The `.history/` label: `write`, `append`, `replace`, `links`, `restore`, `move`, `delete`, `sync`, `sync-delete`, `safe-name` (none for `external`) |
+| `reason` | The `.history/` label: `write`, `append`, `replace`, `links`, `restore`, `move`, `delete`, `sync`, `sync-delete`, `safe-name`, `companion` (none for `external`) |
 | `history` | The id of the `.history/` copy kept before the change (none for a create): pass it with `path` to `read_note_version` or `restore_note_version` |
 
 #### How it works
@@ -101,6 +101,7 @@ logged, and the log is never written into the vault or R2.
    | `web` | The web editor (`/api/*` on the web Worker) |
    | `upload` | A one-time upload link (`/upload/<token>` on the MCP Worker) |
    | `cron` | The hourly rename of file names some devices can't create |
+   | `companion` | The companion Worker writing, moving or marking a companion note |
    | `external` | Something outside the Workers (next step) |
 
    The plugin and the editor share `src/sync.js`, but each runs on its own Worker, which
@@ -139,36 +140,45 @@ rebuild the index.
 ### Companion notes
 
 Every file whose text the search index doesn't hold (anything but `.md`, `.txt` and `.canvas`:
-PDF, image, audio, Word...) gets a companion note next to it, named after the file's full name plus `.md` (`Scans/Report.pdf` ->
-`Scans/Report.pdf.md`), holding the file's text or a description, so search and agents can
-use it. The server finds the work and an agent does it:
+PDF, image, audio, Word...) gets a companion note next to it, named after the file's full name
+plus `.md` (`Scans/Report.pdf` -> `Scans/Report.pdf.md`), holding the file's text or a
+description, so search can find it. This is the job of its own Worker, `obsidian-vault-companions`
+([`companions/`](companions/)), not of the MCP, sync or web Workers, which know nothing about
+companions.
 
 - A companion is marked in its front matter: `companion: true`, `source: "[[Scans/Report.pdf]]"`
-  (full vault path), `source_etag:` (the file's etag when the note was written), `orphan:`.
-- Whenever the search index indexes a note, it parses that front matter into a `companions`
-  table in D1 ([`src/companions.js`](src/companions.js)). Writes through the Workers update it at
-  once; the sync Worker's hourly cron catches everything else (Finder, other sync tools). The
-  work list is computed only when the tool is called, so the cron's CPU time barely changes.
-- The file side of the list is a **live listing of the bucket** (path + etag, no file is read),
-  so a file uploaded a second ago shows up whether or not the index has caught it. Only the
-  note side (companion front matter) comes from D1.
-- `list_companion_work` compares every file's etag with its companion and returns, in the
-  order to do them: **move** (a companion at the wrong path: its file was renamed or moved,
-  found by the same etag, or it was named before this rule), **name_taken** (a regular note
-  already holds the name), **stale** (the file changed, or came back after being marked
-  orphan), **new** (no companion) and **orphan** (the file is gone and the note isn't marked
-  yet). It returns the text of the vault note `Agents/Companion rules.md` (or `COMPANION_RULES`) with
-  the list, so any agent that calls it gets the rules too; change the rules by editing that note.
-- A scheduled Claude task ("Nightly companion notes", 09:17 UTC, at most 100 items a run)
-  calls the tool and works through the list with `read_file`, `write_note`, `move_note` and
-  `replace_in_note`. Its own writes drop out of the list at once, so it pages by calling again.
-  The rules note tells it to append a summary of every run to `Agents/Companion logs.md`.
-  Companions of `.txt`/`.canvas` files written before this rule are left alone (not listed,
-  not marked orphan).
-- Agents are told to use the companion instead of the file: the server instructions say so
-  (read `X.md` instead of `X` unless its `text:` is `none` or `described`, or the original is
-  needed), and `read_file` on a file with a companion names it in the result (`companion`:
-  path, `text:` value, and `current`, false when it was written for an older version).
+  (full vault path), `source_etag:` (the file's etag when the note was written), `orphan:` and
+  `text:` (`extracted`, `described` or `none`). Under it come `![[Scans/Report.pdf]]`, the
+  text, and any `## My notes` section, which is the user's and is always kept.
+- The agent that writes them connects to this Worker's `/mcp` and gets three tools and nothing
+  else: `get_companion_work` (the files that need a companion now, each with its step, and how
+  to write one), `read_companion_source` (the bytes of one of those files) and
+  `write_companion` (the body of one companion). It can't list, read or change anything else
+  in the vault. The Worker writes the note itself: the path, the front matter, the embed line
+  and the `## My notes` section it keeps. How to write a companion lives in the code
+  ([`companions/src/tools.js`](companions/src/tools.js)), not in a vault note.
+- Each `get_companion_work` call lists the bucket (path + etag) and reads only the notes that
+  could be companions and changed since the last call (`candidateNotes` in
+  [`companions/src/work.js`](companions/src/work.js)). What it has read is kept in the Worker's
+  own D1 database `obsidian-vault-companions` (table `notes`, created on first use; deleting it
+  only costs one slower call). Until every such note has been read (at most 300 a call), it
+  returns no items and says how many are left.
+- It sorts the work into **move** (a companion at the wrong path: its file was renamed or moved,
+  found by the same etag, or it was named before the `<file>.md` rule), **name_taken** (a regular
+  note already holds the name), **stale** (the file changed, or came back after being marked
+  orphan), **new** (no companion) and **orphan** (the file is gone). Moves, renaming a regular
+  note out of the way (`X (note).md`) and orphan marks need no judgement, so the Worker does them
+  itself (up to 30 a call) and reports them under `done`; only **new** and **stale** go to the agent.
+- Every write goes through `src/vault.js`, so it gets a `.history/` copy, a search index update
+  and a change log row with source `companion`, which takes the place of a run log note.
+- Companions of `.txt`/`.canvas` files written before that rule are left alone.
+- The search index used to keep a `companions` table for the old `list_companion_work` tool; it
+  now drops that table.
+
+**Setup:** add a custom domain to `obsidian-vault-companions` behind an Access application, and
+set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` on it. The first deploy creates its D1 database.
+Then connect the agent (the "Nightly companion notes" scheduled task) to
+`https://<its hostname>/mcp`, and only to that.
 
 ## How it works
 
@@ -273,7 +283,6 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `ALLOW_WRITES` | `false` | `true` turns the write tools on; otherwise they answer `WRITES_DISABLED` (`dry_run` still works) |
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `url` links that open each note in the Obsidian app |
 | `WEB_URL` | unset | The web editor's address, e.g. `https://obsidian-vault-web.shaneqi.com`. With it, `url` fields are https links to the editor's `/open` page (tappable in the Claude app), which forwards to `obsidian://open?...`; without it they are the `obsidian://` links themselves |
-| `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) are in
 `wrangler.toml`. The hourly cron trigger (`0 * * * *`) is in `wrangler.sync.toml`; the
@@ -356,7 +365,7 @@ sync; it gates only the MCP write tools.
 
 ## Workers in this repo
 
-One codebase (`src/`), three Workers, each with its own config, all deployed by
+One codebase (`src/`), four Workers, each with its own config, all deployed by
 [`deploy.yml`](.github/workflows/deploy.yml). They bind the same R2 bucket and D1 index and
 share the vault code, so every write from any of them gets the same etag check,
 `.history/` backup, search index update and change log row.
@@ -366,6 +375,7 @@ share the vault code, so every write from any of them gets the same etag check,
 | `obsidian-vault-mcp` | `wrangler.toml` | `src/index.js` | `/mcp` on obsidian-vault-mcp.shaneqi.com (custom domain) | Access, people (app oauth-manager) |
 | `obsidian-vault-sync` | `wrangler.sync.toml` | `src/sync-worker.js` | `/sync/*` on its own hostname (e.g. obsidian-vault-sync.shaneqi.com), plus the hourly index cron | Access service tokens ("Service tokens" app) |
 | `obsidian-vault-web` | `web/wrangler.toml` | `web/src/index.js` | the web editor on its own hostname (e.g. obsidian-vault-web.shaneqi.com) | Access, people (app oauth-manager) |
+| `obsidian-vault-companions` | `companions/wrangler.toml` | `companions/src/index.js` | `/mcp` for the companion agent on its own hostname (to set up) | Access |
 
 Variables (set in the dashboard; deploys keep them):
 
@@ -373,6 +383,7 @@ Variables (set in the dashboard; deploys keep them):
 |---|---|
 | `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT`, `WEB_URL` (both optional); `LINK_SECRET` (optional secret for upload links) |
 | `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
+| `obsidian-vault-companions` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (its own Access app) |
 | `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
 
 Search index rebuild on demand, one 200-file batch per call, in every Worker: the
@@ -391,8 +402,6 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 
 - Paths are vault-relative with the extension: `Daily/2026-12-14.md`.
 - Keep YAML front matter, `[[wikilinks]]` and `#tags`; `move_note` updates links to the moved file.
-- For a PDF, image or any file but `.md`, `.txt` and `.canvas`, read its companion `X.md`
-  instead, unless its `text:` is `none` or `described`; `read_file` names the companion.
 - New names with `\ / : * ? " < > |` are saved with `-` instead; the result's `renamed_from`
   says so.
 - `list_changes` shows what changed, when and from where; a row's `history` id goes to
@@ -436,8 +445,8 @@ change the configs. Live `wrangler tail` works either way.
 
 `.github/workflows/test.yml` runs the tests on pull requests.
 `.github/workflows/deploy.yml`: every push to `main` (except Markdown-only) runs
-`npm test` and then deploys all three Workers (`wrangler deploy`, `-c wrangler.sync.toml`,
-and `web/`). Repository secrets: `CLOUDFLARE_API_TOKEN`
+`npm test` and then deploys all four Workers (`wrangler deploy`, `-c wrangler.sync.toml`,
+`web/` and `-c companions/wrangler.toml`). Repository secrets: `CLOUDFLARE_API_TOKEN`
 ("Edit Cloudflare Workers" template, plus **D1 Edit** if the database should be
 created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 
@@ -455,7 +464,7 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/search-index.js` | D1 schema, index updates, cron reconcile (logs `external` changes), FTS queries |
 | `src/change-log.js` | `changes` table: one row per create, update, delete or move; `list_changes`; 90-day prune |
 | `src/reindex.js` | One rebuild batch, shared by the cron, `reindex_search`, `/sync/reindex` and the editor |
-| `src/companions.js` | `companions` table and `list_companion_work` |
+| `companions/src/` | Companion Worker: `index.js` (routes, Access), `tools.js` (its MCP server and instructions), `runner.js` (the work), `work.js` (finding it), `cache.js` (its own D1 table) |
 | `src/content-types.js` | Content types and `isTextFile` (which files search holds as text, so need no companion) |
 | `src/names.js` | Safe file names (`-` for characters some devices can't create) |
 | `src/fix-names.js` | Hourly cron step that renames existing files with bad names |

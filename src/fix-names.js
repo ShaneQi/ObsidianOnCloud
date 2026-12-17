@@ -6,8 +6,8 @@
 //
 // Renames go through Vault.move, so the old version is kept in .history/ and
 // links to the file are updated. Other files are renamed before notes, so a
-// companion's source link already points at the new name when the companion
-// itself moves.
+// note that links to a renamed file already points at the new name when the
+// note itself moves.
 import { Vault } from "./vault.js";
 import { isBadPath, safePath } from "./names.js";
 

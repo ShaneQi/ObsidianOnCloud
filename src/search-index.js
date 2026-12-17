@@ -17,16 +17,16 @@
 // changed outside the Workers, and a reconcile logs it as source "external".
 import { ChangeLog } from "./change-log.js";
 import { isTextFile } from "./content-types.js";
-import { companionInfo, findWork } from "./companions.js";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, etag TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(path, content, tokenize = 'trigram')",
   "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-  // Companion notes (companions.js): the front matter of every note marked `companion: true`.
-  "CREATE TABLE IF NOT EXISTS companions (path TEXT PRIMARY KEY, source TEXT NOT NULL, source_etag TEXT NOT NULL, orphan INTEGER NOT NULL)",
+  // Companion work moved to its own Worker (companions/), which keeps its own
+  // database: drop the table and meta key this index used to keep for it.
+  "DROP TABLE IF EXISTS companions",
+  "DELETE FROM meta WHERE key = 'companions_version'",
 ];
-const COMPANIONS_VERSION = "1"; // meta key companions_version: the table was filled from notes indexed before it existed
 
 export const MAX_INDEXED_CHARS = 300_000; // longer notes are indexed up to here
 const MAX_INDEXED_BYTES = 4_000_000; // bigger text files are indexed by name only
@@ -71,20 +71,7 @@ export class SearchIndex {
       db.prepare("DELETE FROM files_fts WHERE rowid = (SELECT id FROM files WHERE path = ?1 AND etag = ?2)").bind(path, etag),
       db.prepare("INSERT INTO files_fts (rowid, path, content) SELECT id, path, ?3 FROM files WHERE path = ?1 AND etag = ?2")
         .bind(path, etag, content),
-      ...this.companionStatements(path, etag, isTextFile(path) && typeof text === "string" ? companionInfo(path, text) : null),
     ];
-  }
-
-  /** Replaces the note's companions row (or drops it), only if the files row holds this etag. */
-  companionStatements(path, etag, c) {
-    const db = this.db;
-    const holds = "EXISTS (SELECT 1 FROM files WHERE path = ?1 AND etag = ?2)";
-    const out = [db.prepare(`DELETE FROM companions WHERE path = ?1 AND ${holds}`).bind(path, etag)];
-    if (c) {
-      out.push(db.prepare(`INSERT INTO companions (path, source, source_etag, orphan) SELECT ?1, ?3, ?4, ?5 WHERE ${holds}`)
-        .bind(path, etag, c.source, c.source_etag, c.orphan ? 1 : 0));
-    }
-    return out;
   }
 
   removeStatements(path, etag) {
@@ -98,44 +85,7 @@ export class SearchIndex {
     return [
       db.prepare("DELETE FROM files_fts WHERE rowid = (SELECT id FROM files WHERE path = ?1 AND etag = ?2)").bind(path, etag),
       db.prepare("DELETE FROM files WHERE path = ?1 AND etag = ?2").bind(path, etag),
-      db.prepare("DELETE FROM companions WHERE path = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE path = ?1)").bind(path),
     ];
-  }
-
-  /**
-   * Once: fills `companions` from notes indexed before the table existed
-   * (their etags haven't changed, so a reconcile would never re-read them).
-   */
-  async backfillCompanions() {
-    const done = await this.db.prepare("SELECT value FROM meta WHERE key = 'companions_version'").first("value");
-    if (done === COMPANIONS_VERSION) return;
-    const { results } = await this.db.prepare(
-      "SELECT f.path, f.etag, substr(t.content, 1, 4000) AS head FROM files f JOIN files_fts t ON t.rowid = f.id " +
-      "WHERE f.path LIKE '%.md' AND substr(t.content, 1, 3) = '---' AND instr(substr(t.content, 1, 4000), 'companion:') > 0",
-    ).all();
-    const stmts = results.flatMap((r) => this.companionStatements(r.path, r.etag, companionInfo(r.path, r.head)));
-    for (let i = 0; i < stmts.length; i += 100) await this.db.batch(stmts.slice(i, i + 100));
-    await this.db.prepare("INSERT INTO meta (key, value) VALUES ('companions_version', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-      .bind(COMPANIONS_VERSION).run();
-  }
-
-  /**
-   * The companion work list (companions.js findWork). The file side is a live
-   * listing of `vault` (a Vault), so a file uploaded a second ago is in it
-   * whether or not the index caught it; the note side is the `companions`
-   * table (front matter only lives in the index). Without a vault, the
-   * index's `files` table stands in for the listing.
-   */
-  async companionWork(vault) {
-    await this.ensureSchema();
-    await this.backfillCompanions();
-    const [files, { results: companions }] = await Promise.all([
-      vault
-        ? vault.listAll().then((files) => files.map((f) => ({ path: f.path, etag: f.version })))
-        : this.db.prepare("SELECT path, etag FROM files").all().then((r) => r.results),
-      this.db.prepare("SELECT path, source, source_etag, orphan FROM companions").all(),
-    ]);
-    return findWork(files, companions.map((c) => ({ ...c, orphan: c.orphan === 1 })));
   }
 
   /**
@@ -170,7 +120,6 @@ export class SearchIndex {
    */
   async reconcile(vault, { maxFiles = 200, now = () => new Date() } = {}) {
     await this.ensureSchema();
-    await this.backfillCompanions();
     // Until one run has covered the vault, every file looks new: log external changes only after that.
     const logExternal = Boolean(this.changes && (await this.status())?.built);
     // Snapshot the index before listing, so a file written meanwhile is never taken for deleted.

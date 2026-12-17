@@ -834,6 +834,7 @@ const SOURCE_LABELS = {
   upload: "Upload link",
   cron: "Hourly name fix",
   external: "Outside the server",
+  companion: "Companion notes",
 };
 const OP_LABELS = { create: "Created", update: "Updated", delete: "Deleted", move: "Moved" };
 // Why it changed, where that says more than the kind of change; other reasons aren't shown.
@@ -844,6 +845,7 @@ const REASON_LABELS = {
   restore: "earlier version restored",
   "safe-name": "renamed so every device can save it",
   upload: "uploaded",
+  companion: "companion note",
 };
 const changesState = { next: null, day: null, loading: 0 };
 

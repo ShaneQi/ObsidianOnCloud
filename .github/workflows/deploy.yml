@@ -32,8 +32,9 @@ jobs:
         working-directory: web
         run: npm test
 
-      # One repo, three Workers sharing src/: the MCP server, the /sync API for
-      # the plugin, and the web editor (web/, which builds its page first).
+      # One repo, four Workers sharing src/: the MCP server, the /sync API for
+      # the plugin, the web editor (web/, which builds its page first) and the
+      # companion-note MCP server (companions/).
       - name: Deploy obsidian-vault-sync
         uses: cloudflare/wrangler-action@v3
         with:
@@ -58,3 +59,11 @@ jobs:
           wranglerVersion: "4"
           workingDirectory: web
           command: deploy
+
+      - name: Deploy obsidian-vault-companions
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
+          command: deploy -c companions/wrangler.toml

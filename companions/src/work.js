@@ -4,24 +4,20 @@
 // plus ".md" ("Scans/Report.pdf" -> "Scans/Report.pdf.md"). The note holds the
 // file's text or a description of it, so search and agents can use it.
 //
-// The server only finds the work; an agent (a scheduled Claude task) does it,
-// following the rules note in the vault (DEFAULT_RULES_NOTE). A companion is
-// marked in its front matter:
+// This file works out what needs doing, from a listing of the vault and the
+// front matter of the companion notes. A companion is marked in its front
+// matter:
 //
 //   companion: true
 //   source: "[[Scans/Report.pdf]]"   the file it describes (full vault path)
 //   source_etag: 0123abcd...         that file's etag when the note was written
 //   orphan: false                    true once the file is gone (the note stays)
+//   text: extracted                  extracted, described or none
 //
-// The search index (search-index.js) parses that front matter whenever it
-// indexes a note, into the `companions` table. The work list compares a live
-// listing of the bucket (the files, with their etags) against that table, so
-// no file is read. The table is kept current by writes through the Workers at
-// once and by the sync Worker's hourly cron for everything else.
+// Only this Worker (obsidian-vault-companions) knows about companions; the
+// core Workers treat them as ordinary notes.
 
-export const DEFAULT_RULES_NOTE = "Agents/Companion rules.md";
-
-import { isTextFile } from "./content-types.js";
+import { isTextFile } from "../../src/content-types.js";
 
 const isNote = (path) => /\.md$/i.test(path);
 /** Whether a file gets a companion note: only files the search index holds by name alone. */
@@ -70,28 +66,34 @@ export function companionInfo(path, text) {
 
 export const companionPath = (file) => `${file}.md`;
 
+const hasExtension = (path) => /\.[^./]+$/.test(path);
+
 /**
- * The companion note of a file, for read_file's hint: its path, its `text:`
- * value and whether it was written for the file's current version. Null when
- * the file needs none (search holds its text), or has no companion (no note at the name, a regular note
- * there, or one that describes another file).
+ * Notes that might be companions, from a listing of the vault, so only those
+ * are ever read: "<file>.md" where <file> would need a companion
+ * ("Scan.pdf.md"), and a note named like a non-text file without its
+ * extension ("Scan.md" next to "Scan.pdf", the naming before the ".md" rule).
+ * A companion renamed to anything else is no longer found and is left alone.
  */
-export async function findCompanion(vault, file) {
-  if (!needsCompanion(file.path)) return null;
-  const path = companionPath(file.path);
-  const o = await vault.readKey(path);
-  if (!o) return null;
-  const text = o.content;
-  const c = companionInfo(path, text);
-  if (!c || c.source !== file.path) return null;
-  const fm = parseFrontMatter(text);
-  return { path, text: (fm.text ?? "").trim() || null, current: c.source_etag === file.version };
+export function candidateNotes(paths) {
+  const stems = new Set();
+  for (const p of paths) {
+    if (!needsCompanion(p) || !hasExtension(p)) continue;
+    const slash = p.lastIndexOf("/");
+    const dot = p.lastIndexOf(".");
+    if (dot > slash + 1) stems.add(p.slice(0, dot));
+  }
+  return paths.filter((p) => {
+    if (!isNote(p)) return false;
+    const stem = p.slice(0, -3);
+    return (hasExtension(stem) && needsCompanion(stem)) || stems.has(stem);
+  });
 }
 
 const ORDER = ["move", "name_taken", "stale", "new", "orphan"];
 
 /**
- * The companion work, from the index tables. `files`: [{ path, etag }] (every
+ * The companion work. `files`: [{ path, etag }] (every
  * visible file); `companions`: [{ path, source, source_etag, orphan }].
  * Item types, in the order an agent should do them:
  * - move: a companion is at the wrong path (its file was renamed or moved, or

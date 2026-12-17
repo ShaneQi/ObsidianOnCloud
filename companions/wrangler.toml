@@ -1,0 +1,36 @@
+# obsidian-vault-companions: the MCP server for the companion-note agent
+# (companions/src/index.js). Deploy with: npx wrangler deploy -c companions/wrangler.toml
+# It gives the agent three tools and nothing else: the files that need a
+# companion, those files' bytes, and writing their companions.
+name = "obsidian-vault-companions"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Only its own custom domain (added in the dashboard, behind an Access app)
+# serves it. No routes are listed here, so a deploy leaves the domain as it is.
+workers_dev = false
+preview_urls = false
+
+# The same vault as the other Workers.
+[[r2_buckets]]
+binding = "VAULT"
+bucket_name = "obsidian-kb"
+
+# The shared search index and change log, so companion writes are indexed and logged.
+[[d1_databases]]
+binding = "SEARCH"
+database_name = "obsidian-vault-index"
+
+# This Worker's own record of the notes it has read (created on first deploy).
+[[d1_databases]]
+binding = "COMPANIONS"
+database_name = "obsidian-vault-companions"
+
+# Workers Logs off, as on the other Workers.
+[observability]
+enabled = false
+
+# Variables are managed in the Cloudflare dashboard, not here:
+# CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (the AUD of the Access app covering its domain).
+[unsafe.metadata]
+keep_bindings = ["plain_text", "json", "secret_text", "secret_key"]
