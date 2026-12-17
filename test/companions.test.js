@@ -4,6 +4,7 @@ import worker from "../src/index.js";
 import { hourly, reconcile } from "../src/sync-worker.js";
 import { companionInfo, findWork, linkTarget, parseFrontMatter } from "../src/companions.js";
 import { SearchIndex } from "../src/search-index.js";
+import { ChangeLog } from "../src/change-log.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
 import { FakeD1 } from "./helpers/fake-d1.js";
 import { ACCESS_ENV, TOKEN } from "./helpers/access.js";
@@ -151,14 +152,16 @@ test("the hourly job renames bad names, file first, and the companion's links fo
   await r2.device("Lab/W-EGFR.md", "taken");
   await r2.device("Lab/W:EGFR.md", "note");
   await hourly(env);
-  const keys = [...r2.objects.keys()].filter((k) => !k.startsWith(".") && !k.startsWith("Agents/")).sort();
+  const keys = [...r2.objects.keys()].filter((k) => !k.startsWith(".")).sort();
   assert.deepEqual(keys, ["Lab/CBC (DIFF-PLT).pdf", "Lab/CBC (DIFF-PLT).pdf.md", "Lab/W-EGFR 2.md", "Lab/W-EGFR.md"]);
   const text = await (await r2.get("Lab/CBC (DIFF-PLT).pdf.md")).text();
   assert.match(text, /source: "\[\[Lab\/CBC \(DIFF-PLT\)\.pdf\]\]"/);
   assert.match(text, /!\[\[Lab\/CBC \(DIFF-PLT\)\.pdf\]\]/);
   assert.equal((await work()).total, 0);
-  const log = await (await r2.get("Agents/Index logs.md")).text();
-  assert.match(log, /renamed Lab\/CBC \(DIFF:PLT\)\.pdf to Lab\/CBC \(DIFF-PLT\)\.pdf/);
+  const { changes } = await new ChangeLog(env.SEARCH).list({ source: "cron", op: "move", path: "Lab/CBC (DIFF:PLT).pdf" });
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].new_path, "Lab/CBC (DIFF-PLT).pdf");
+  assert.equal(r2.objects.has("Agents/Index logs.md"), false, "no index log note");
 });
 
 test("list_companion_work end to end: index, agent writes, rename, orphan", async () => {

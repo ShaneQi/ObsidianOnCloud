@@ -140,7 +140,7 @@ async function api(request, env, url, claims) {
     const v = request.headers.get(h);
     if (v != null) headers.set(h, v);
   }
-  const index = searchIndexFromEnv(env, "web");
+  const index = searchIndexFromEnv(env);
   const res = await handleWebApi(new Request(`https://vault-api${target}${url.search}`, {
     method: request.method,
     headers,

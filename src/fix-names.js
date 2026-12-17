@@ -10,7 +10,6 @@
 // itself moves.
 import { Vault } from "./vault.js";
 import { isBadPath, safePath } from "./names.js";
-import { INDEX_LOG_PATH } from "./index-log.js";
 
 const MAX_PER_RUN = 50;
 
@@ -26,7 +25,7 @@ function freeName(path, taken) {
 /** Renames up to MAX_PER_RUN badly named files. Returns { renamed: [{ from, to }], failed: [{ path, error }] }. */
 export async function fixNames(bucket, index = null, now = () => new Date(), changes = null) {
   const vault = new Vault(bucket, now, index, changes);
-  const paths = (await vault.listAll()).map((f) => f.path).filter((p) => p !== INDEX_LOG_PATH);
+  const paths = (await vault.listAll()).map((f) => f.path);
   const bad = paths.filter(isBadPath);
   const out = { renamed: [], failed: [] };
   if (!bad.length) return out;
@@ -43,9 +42,6 @@ export async function fixNames(bucket, index = null, now = () => new Date(), cha
       out.failed.push({ path: from, error: e?.message ?? String(e) });
     }
   }
-  await index?.note(
-    ...out.renamed.map((r) => `renamed ${r.from} to ${r.to} (some devices can't create that name)`),
-    ...out.failed.map((f) => `could not rename ${f.path}: ${f.error}`),
-  );
+  for (const f of out.failed) console.warn(`names: could not rename ${f.path}: ${f.error}`);
   return out;
 }

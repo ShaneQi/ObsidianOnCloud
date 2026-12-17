@@ -12,7 +12,7 @@ export async function reindexBatch(request, bucket, index) {
   }
   if (!index) return Response.json({ error: "The SEARCH D1 binding is missing; there is no index to build." }, { status: 500 });
   const started = Date.now();
-  const stats = await index.reconcile(new Vault(bucket), { label: "rebuild batch" });
+  const stats = await index.reconcile(new Vault(bucket));
   console.log(
     `search index (on demand): ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ` +
     `${stats.pending} pending (${Date.now() - started} ms)`,

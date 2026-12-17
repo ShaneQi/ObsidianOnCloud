@@ -15,11 +15,9 @@
 // The index is also what the change log (change-log.js) compares R2 with: a
 // file that changed or went away in R2 without the index hearing of it was
 // changed outside the Workers, and a reconcile logs it as source "external".
-import { Vault, isBucket } from "./vault.js";
 import { ChangeLog } from "./change-log.js";
 import { isTextFile } from "./content-types.js";
 import { companionInfo, findWork } from "./companions.js";
-import { INDEX_LOG_PATH, IndexLog } from "./index-log.js";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, etag TEXT NOT NULL, size INTEGER NOT NULL, modified TEXT NOT NULL)",
@@ -40,34 +38,19 @@ export { isTextFile };
 const row = (f) => [f.path, f.etag ?? f.version, f.size, f.modified];
 
 /**
- * The index for a Worker's env, or null without a SEARCH binding. Events are
- * logged to the vault note INDEX_LOG_PATH (index-log.js), labelled `source`,
- * unless the variable INDEX_LOG is "false" (unset or anything else: on).
+ * The index for a Worker's env, or null without a SEARCH binding.
  * Reconciles log external changes to the change log in the same database.
  */
-export const indexLogOn = (env) => !/^(false|off|no|0)$/i.test(String(env.INDEX_LOG ?? "").trim());
-
-export function searchIndexFromEnv(env, source) {
+export function searchIndexFromEnv(env) {
   if (!env.SEARCH || typeof env.SEARCH.prepare !== "function") return null;
-  const log = indexLogOn(env) && isBucket(env.VAULT) ? new IndexLog(new Vault(env.VAULT), source) : null;
-  return new SearchIndex(env.SEARCH, log, new ChangeLog(env.SEARCH, "external"));
+  return new SearchIndex(env.SEARCH, new ChangeLog(env.SEARCH, "external"));
 }
 
-const isLogNote = (path) => path === INDEX_LOG_PATH;
-
 export class SearchIndex {
-  /**
-   * `log`: an optional IndexLog that gets one line per index event.
-   * `changes`: an optional ChangeLog that reconciles log external changes to.
-   */
-  constructor(db, log = null, changes = null) {
+  /** `changes`: an optional ChangeLog that reconciles log external changes to. */
+  constructor(db, changes = null) {
     this.db = db;
-    this.log = log;
     this.changes = changes;
-  }
-
-  async note(...messages) {
-    if (this.log) await this.log.write(...messages);
   }
 
   async ensureSchema() {
@@ -163,35 +146,21 @@ export class SearchIndex {
   async writeBatch(stmts) {
     try {
       await this.db.batch(stmts());
-      return "";
     } catch (e) {
       if (!/no such table/i.test(e?.message ?? "")) throw e;
       await this.ensureSchema();
       await this.db.batch(stmts());
-      return " (tables were missing: created them and retried)";
+      console.warn("search index: tables were missing: created them and retried");
     }
   }
 
   /** Index one file after this server wrote it. `text` is its content (string) or null. */
   async upsert(file, text) {
-    if (isLogNote(file.path)) return; // the log is never indexed, so writing it never logs
-    await this.logged(`index ${file.path}`, `indexed ${file.path}`, () => this.writeBatch(() => this.upsertStatements(file, text)));
+    await this.writeBatch(() => this.upsertStatements(file, text));
   }
 
   async remove(path) {
-    if (isLogNote(path)) return;
-    await this.logged(`remove ${path} from the index`, `removed ${path}`, () => this.writeBatch(() => this.removeStatements(path)));
-  }
-
-  async logged(what, done, fn) {
-    let extra;
-    try {
-      extra = await fn();
-    } catch (e) {
-      await this.note(`FAILED to ${what}: ${e?.message ?? e}`);
-      throw e;
-    }
-    await this.note(done + extra);
+    await this.writeBatch(() => this.removeStatements(path));
   }
 
   /**
@@ -199,20 +168,7 @@ export class SearchIndex {
    * changed files from R2 per run (the rest wait for the next run), so a run
    * stays inside the free plan's per-invocation limits.
    */
-  async reconcile(vault, { maxFiles = 200, now = () => new Date(), label = "run" } = {}) {
-    const started = Date.now();
-    try {
-      const { stats, lines } = await this.reconcileRun(vault, maxFiles, now);
-      await this.note(...lines,
-        `${label}: ${stats.files} files, ${stats.indexed} indexed, ${stats.removed} removed, ${stats.pending} pending (${Date.now() - started} ms)`);
-      return stats;
-    } catch (e) {
-      await this.note(`${label} FAILED: ${e?.message ?? e}`);
-      throw e;
-    }
-  }
-
-  async reconcileRun(vault, maxFiles, now) {
+  async reconcile(vault, { maxFiles = 200, now = () => new Date() } = {}) {
     await this.ensureSchema();
     await this.backfillCompanions();
     // Until one run has covered the vault, every file looks new: log external changes only after that.
@@ -221,7 +177,7 @@ export class SearchIndex {
     const { results } = await this.db.prepare("SELECT path, etag, size FROM files").all();
     const known = new Map(results.map((r) => [r.path, r.etag]));
     const knownSize = new Map(results.map((r) => [r.path, r.size]));
-    const listed = (await vault.listAll()).filter((f) => !isLogNote(f.path));
+    const listed = await vault.listAll();
 
     const changed = listed.filter((f) => known.get(f.path) !== f.version);
     const present = new Set(listed.map((f) => f.path));
@@ -231,7 +187,6 @@ export class SearchIndex {
       await this.db.batch(gone.slice(i, i + 50).flatMap(([path, etag]) => this.removeStatements(path, etag)));
     }
 
-    const lines = gone.map(([path]) => `removed ${path}`);
     const external = gone.map(([path, etag]) => ({ op: "delete", path, old_etag: etag, size: knownSize.get(path) }));
     const todo = changed.slice(0, maxFiles);
     let indexed = 0;
@@ -240,7 +195,6 @@ export class SearchIndex {
       const stmts = batch.flatMap(({ file, text }) => this.upsertStatements(file, text));
       if (stmts.length) await this.db.batch(stmts);
       indexed += batch.length;
-      lines.push(...batch.map(({ file }) => `indexed ${file.path}`));
       for (const { file } of batch) {
         const old = known.get(file.path);
         external.push({ op: old === undefined ? "create" : "update", path: file.path, old_etag: old, new_etag: file.etag, size: file.size });
@@ -248,7 +202,7 @@ export class SearchIndex {
     }
     if (logExternal) {
       const logged = await this.changes.recordExternal(external);
-      if (logged) lines.push(`change log: ${logged} change(s) made outside the Workers`);
+      if (logged) console.log(`change log: ${logged} change(s) made outside the Workers`);
     }
 
     const pending = changed.length - todo.length;
@@ -267,7 +221,7 @@ export class SearchIndex {
         this.db.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
           .bind(k, String(v))),
     );
-    return { stats, lines };
+    return stats;
   }
 
   /** Numbers from the last reconcile, or null if it never ran. `built`: a run has covered every file. */

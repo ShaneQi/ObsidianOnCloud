@@ -17,7 +17,7 @@ import { handleSync } from "./sync.js";
 import { fixNames } from "./fix-names.js";
 import { Vault, isBucket } from "./vault.js";
 
-const searchIndex = (env, source = "sync") => searchIndexFromEnv(env, source);
+const searchIndex = (env) => searchIndexFromEnv(env);
 
 /**
  * One cron run: index what changed in the bucket since the last run. Indexing
@@ -26,7 +26,7 @@ const searchIndex = (env, source = "sync") => searchIndexFromEnv(env, source);
  * computed when the tool is called, to keep this run's CPU time small.
  */
 export async function reconcile(env) {
-  const index = searchIndex(env, "cron");
+  const index = searchIndex(env);
   if (!index) {
     console.warn("search index: no SEARCH D1 binding; nothing to do");
     return null;
@@ -56,7 +56,7 @@ export async function pruneChanges(env) {
  */
 export async function hourly(env) {
   try {
-    const r = await fixNames(env.VAULT, searchIndex(env, "cron"), undefined, changeLogFromEnv(env, "cron"));
+    const r = await fixNames(env.VAULT, searchIndex(env), undefined, changeLogFromEnv(env, "cron"));
     if (r.renamed.length || r.failed.length) console.log(`names: ${r.renamed.length} renamed, ${r.failed.length} failed`);
   } catch (e) {
     console.warn(`names: ${e?.message ?? e}`);

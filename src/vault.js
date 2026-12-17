@@ -16,7 +16,6 @@
 // change (change-log.js) in one place (#commit, move and #erase).
 import { UserError } from "./errors.js";
 import { contentType, isTextFile } from "./content-types.js";
-import { INDEX_LOG_PATH } from "./index-log.js";
 import { isBadPath, safePath } from "./names.js";
 import { LINKING_FILE, linkTerms, makeResolver, rewriteFile } from "./links.js";
 
@@ -63,7 +62,7 @@ const info = (o) => ({ path: o.key, size: o.size, modified: o.uploaded.toISOStri
 
 // Link updates after a move: notes rewritten per move at most (the rest are
 // reported), and notes read from R2 to look for links when there is no index.
-const MAX_LINK_UPDATES = 100; // each is ~6 subrequests (read, backup, write, index, index log); a Worker gets 1,000
+const MAX_LINK_UPDATES = 100; // each is ~5 subrequests (read, backup, write, index, change log); a Worker gets 1,000
 const MAX_LINK_SCAN = 300;
 
 const bytes = (s) => (typeof s === "string" ? new TextEncoder().encode(s).length : s.byteLength);
@@ -86,11 +85,10 @@ export class Conflict extends UserError {
   }
 }
 
-// Files the Workers keep for themselves: the index log (a visible note, see
-// index-log.js) and keys under .vault-mcp/. Only these take the internal
-// read and write, which skip .history/ and the index.
+// Files the Workers keep for themselves: keys under .vault-mcp/. Only these
+// take the internal read and write, which skip .history/ and the index.
 const INTERNAL_PREFIX = ".vault-mcp/";
-const isInternal = (path) => path === INDEX_LOG_PATH || path.startsWith(INTERNAL_PREFIX);
+const isInternal = (path) => path.startsWith(INTERNAL_PREFIX);
 
 /** Every visible object. Skips hidden top-level folders (.history/, .obsidian/) without listing them. */
 async function listVisibleObjects(bucket) {
@@ -194,7 +192,7 @@ export class Vault {
   }
 
   /**
-   * An internal file (the index log or a key under .vault-mcp/), or null.
+   * An internal file (a key under .vault-mcp/), or null.
    * `ctime` comes back so a rewrite can keep it.
    */
   async readInternal(path) {
@@ -205,7 +203,7 @@ export class Vault {
 
   /**
    * Writes an internal file straight to R2: no .history/ copy and no index
-   * update, so the index log never logs its own writes. `etag`: the version
+   * update. `etag`: the version
    * to replace, or null to create (the path must be free). Null when that
    * condition fails.
    */
@@ -487,9 +485,9 @@ export class Vault {
     const status = this.index ? await this.index.status().catch(() => null) : null;
     if (status?.built) {
       const known = new Set(paths);
-      candidates = (await this.index.pathsMentioning(linkTerms(from))).filter((p) => p !== from && p !== INDEX_LOG_PATH && known.has(p));
+      candidates = (await this.index.pathsMentioning(linkTerms(from))).filter((p) => p !== from && known.has(p));
     } else {
-      const linking = files.filter((f) => LINKING_FILE.test(f.path) && f.path !== from && f.path !== INDEX_LOG_PATH);
+      const linking = files.filter((f) => LINKING_FILE.test(f.path) && f.path !== from);
       candidates = linking
         .sort((a, b) => b.modified.localeCompare(a.modified))
         .slice(0, MAX_LINK_SCAN)
@@ -612,7 +610,7 @@ export class Vault {
   /** Search without the index: reads at most `maxScan` notes, newest first. */
   async scan(query, folder, limit = 20, maxScan = 200) {
     const q = query.trim().toLowerCase();
-    const files = (await this.list(folder, true)).files.filter((f) => f.path !== INDEX_LOG_PATH); // the index log isn't searched
+    const { files } = await this.list(folder, true);
     const results = [];
     for (const f of files) if (f.path.toLowerCase().includes(q)) results.push({ path: f.path, match: "name" });
     const notes = files

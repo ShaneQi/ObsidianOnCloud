@@ -66,34 +66,6 @@ Setup (once): Zero Trust > Access > Applications, add a self-hosted application 
 Everyone). Access uses the most specific path, so `/mcp` stays behind sign-in; the Worker only
 accepts a valid token on `/upload/`.
 
-### Index logs
-
-Every search index event goes to the vault note `Agents/Index logs.md` (no heading: Obsidian
-shows the title), one line each, newest
-first, labelled with who caused it (`mcp`, `sync`, `web`, `upload link`, `cron`):
-
-```
-- 2026-12-16 08:00:03 UTC · cron · run: 45 files, 2 indexed, 0 removed, 0 pending (812 ms)
-- 2026-12-16 07:05:13 UTC · sync · FAILED to index Notes/a.md: D1 unavailable
-- 2026-12-16 07:05:12 UTC · sync · indexed Health/Scan.pdf
-```
-
-That covers index writes and deletes from every Worker, each file the cron or a rebuild batch
-indexes or removes, a summary per cron run and rebuild batch (`reindex_search`, the plugin's and
-the editor's rebuild), failures, and writes that had to create missing tables first
-([`src/index-log.js`](src/index-log.js)):
-
-- The note is written straight to R2 (no `.history/` copy, no index update), and the index
-  skips its path everywhere, so logging never logs itself, even when a device edits the note.
-  `search_notes` doesn't search it.
-- Appends are conditional on the etag and retried, so Workers logging at once all land.
-- Past about 200 KB the oldest lines (at the bottom) are dropped (down to 150 KB), since every device syncs it.
-- Logging never fails a write; if it can't write, it only prints to the console.
-- Cost: each event is one R2 read and one write (an hourly cron run with nothing to do logs
-  one line).
-- Turn it off by setting the variable `INDEX_LOG=false` on a Worker (unset means on). Each of the
-  three Workers reads its own, so set it on all three to stop logging entirely.
-
 ### Change log
 
 Every create, update, delete and move of a vault file gets one row in the D1 table `changes`
@@ -145,8 +117,8 @@ logged, and the log is never written into the vault or R2.
    - A change a Worker already logged (same path and etag) is skipped. That covers a write
      whose index update failed and a write that lands while a reconcile runs.
 
-   A run that logs any outside changes says how many in `Agents/Index logs.md`. An outside
-   move shows up as a delete and a create.
+   A run that logs any outside changes prints how many to the Worker's console
+   (`npx wrangler tail`). An outside move shows up as a delete and a create.
 4. **Reading it.** `list_changes` (MCP, read-only, works with writes off) and the web
    editor's Change log page (⋯ menu, through `GET /api/changes`) read the same rows, newest
    first. Filters: `path` (either side of a move), `folder`, `source`, `op`, `since`/`until`
@@ -230,7 +202,7 @@ Claude -------------------------------------------------> obsidian-vault-mcp   /
   name gone from the server and downloads the new one. Existing files with bad names can
   still be edited in place, and the sync Worker's hourly cron renames them (up to 50 a
   run, files before notes, through `move_note`'s code, so links follow and the old version
-  stays in `.history/`), logging each rename to `Agents/Index logs.md`. The plugin (0.1.5+)
+  stays in `.history/`), each rename logged to the change log as `cron`. The plugin (0.1.5+)
   renames such files on the device before it uploads them.
 - **Every change is undoable.** Before any change the old file is copied to
   `.history/<path>/<time>-<id>`. Sync skips paths that start with `.`, so these copies
@@ -302,7 +274,6 @@ sync Worker (section "Sync API" below), so they need no R2 keys.
 | `OBSIDIAN_VAULT` | unset | Vault name as shown in Obsidian; adds `url` links that open each note in the Obsidian app |
 | `WEB_URL` | unset | The web editor's address, e.g. `https://obsidian-vault-web.shaneqi.com`. With it, `url` fields are https links to the editor's `/open` page (tappable in the Claude app), which forwards to `obsidian://open?...`; without it they are the `obsidian://` links themselves |
 | `COMPANION_RULES` | `Agents/Companion rules.md` | Vault note whose text `list_companion_work` returns as the rules |
-| `INDEX_LOG` | on | `false` stops logging index events to `Agents/Index logs.md` (set it on each Worker) |
 
 The bindings (`VAULT` → R2 `obsidian-kb`, `SEARCH` → D1 `obsidian-vault-index`) are in
 `wrangler.toml`. The hourly cron trigger (`0 * * * *`) is in `wrangler.sync.toml`; the
@@ -400,9 +371,9 @@ Variables (set in the dashboard; deploys keep them):
 
 | Worker | Variables |
 |---|---|
-| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT`, `WEB_URL` (both optional); `INDEX_LOG` (optional, `false` = off); `LINK_SECRET` (optional secret for upload links) |
-| `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app), `INDEX_LOG` (optional, `false` = off) |
-| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional), `INDEX_LOG` (optional, `false` = off) |
+| `obsidian-vault-mcp` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `ALLOW_WRITES`, `OBSIDIAN_VAULT`, `WEB_URL` (both optional); `LINK_SECRET` (optional secret for upload links) |
+| `obsidian-vault-sync` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` ("Service tokens" app) |
+| `obsidian-vault-web` | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` (oauth-manager), `VAULT_NAME`, `ATTACHMENT_FOLDER` (both optional) |
 
 Search index rebuild on demand, one 200-file batch per call, in every Worker: the
 `reindex_search` MCP tool, `POST /sync/reindex` (the plugin's "Rebuild server search
@@ -453,7 +424,7 @@ dependency-free; the editor's browser libraries live in `web/package.json`.
 | `/sync/*` answers `Sync needs an Access service token` | The plugin's Client ID/Secret are missing, or the Access app lacks a Service Auth policy |
 | Edit not on the phone | It arrives on the phone's next sync |
 | Plugin's "Rebuild server search index" says to update the Worker | The sync Worker predates `/sync/reindex`; redeploy it |
-| A file shows up under another name (`W-EGFR.pdf` for `W:EGFR.pdf`) | Expected: names some devices can't create are renamed with `-` (on upload, or by the hourly cron, logged in `Agents/Index logs.md`) |
+| A file shows up under another name (`W-EGFR.pdf` for `W:EGFR.pdf`) | Expected: names some devices can't create are renamed with `-` (on upload, or by the hourly cron, logged in the change log) |
 | `url` fields are `obsidian://` links the Claude app won't tap | Set `WEB_URL` on `obsidian-vault-mcp` |
 | A `/open` link asks for an Access sign-in first | Add `obsidian-vault-web.shaneqi.com/open` to an Access app with a Bypass policy |
 
@@ -484,7 +455,6 @@ created by a CI deploy) and `CLOUDFLARE_ACCOUNT_ID`.
 | `src/search-index.js` | D1 schema, index updates, cron reconcile (logs `external` changes), FTS queries |
 | `src/change-log.js` | `changes` table: one row per create, update, delete or move; `list_changes`; 90-day prune |
 | `src/reindex.js` | One rebuild batch, shared by the cron, `reindex_search`, `/sync/reindex` and the editor |
-| `src/index-log.js` | Appends index events to `Agents/Index logs.md` |
 | `src/companions.js` | `companions` table and `list_companion_work` |
 | `src/content-types.js` | Content types and `isTextFile` (which files search holds as text, so need no companion) |
 | `src/names.js` | Safe file names (`-` for characters some devices can't create) |
