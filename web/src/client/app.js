@@ -554,7 +554,7 @@ function showEmpty() {
   state.open = null;
   $("act-replace").hidden = true;
   state.dirty = false;
-  $("content").classList.add("is-empty");
+  $("content").className = `content mode-${state.mode} is-empty`;
   $("crumbs").innerHTML = "";
   status("");
   document.title = "Vault";
@@ -759,47 +759,189 @@ async function deleteOpen() {
 }
 
 let chosenVersion = null;
-async function showHistory() {
-  const o = state.open;
-  if (!o) return;
+let historyPath = null;
+/** Version history of `path` (the open note by default); `pick` selects one version. */
+async function showHistory(path = state.open?.path, pick = null) {
+  if (!path) return;
+  historyPath = path;
   chosenVersion = null;
+  $("history-title").textContent = `Version history · ${basename(path)}`;
   $("version-text").textContent = "Pick a version to see it.";
   $("version-restore").disabled = true;
   $("versions").innerHTML = `<li class="muted small">Loading…</li>`;
-  $("history").showModal();
+  if (!$("history").open) $("history").showModal();
   try {
-    const { versions } = await api("GET", "/api/versions", { params: { path: o.path } });
+    const { versions } = await api("GET", "/api/versions", { params: { path } });
+    if (historyPath !== path) return;
     $("versions").innerHTML = versions.length
       ? versions
           .map((v) => `<li><button data-id="${escapeHtml(v.id)}">${escapeHtml(new Date(v.saved).toLocaleString())}<span class="muted small">${escapeHtml(v.reason ?? "")} · ${v.size} B</span></button></li>`)
           .join("")
       : `<li class="muted small">No earlier versions. One is kept each time the note changes through the server.</li>`;
+    if (pick && versions.some((v) => v.id === pick)) pickVersion(pick);
   } catch (e) {
     $("versions").innerHTML = `<li class="muted small">${escapeHtml(e.message)}</li>`;
   }
 }
 
 async function pickVersion(id) {
-  const o = state.open;
+  const path = historyPath;
   for (const b of $("versions").querySelectorAll("button")) b.classList.toggle("active", b.dataset.id === id);
   $("version-text").textContent = "Loading…";
   try {
-    const v = await api("GET", "/api/version", { params: { path: o.path, id } });
+    const v = await api("GET", "/api/version", { params: { path, id } });
+    if (historyPath !== path) return;
     chosenVersion = v;
     $("version-text").textContent = v.content;
-    $("version-restore").disabled = o.kind !== "text";
+    $("version-restore").disabled = !TEXT.test(path);
   } catch (e) {
     $("version-text").textContent = e.message;
   }
 }
 
-function restoreVersion() {
-  if (!chosenVersion || !state.open || state.open.kind !== "text") return;
+async function restoreVersion() {
+  const path = historyPath;
+  if (!chosenVersion || chosenVersion.path !== path || !TEXT.test(path)) return;
+  const o = state.open;
+  if (o?.path !== path) {
+    if (state.byPath.has(path)) return toast("Open the note first, then restore from its version history.");
+    // A deleted note: bring it back as a new file.
+    $("history").close();
+    try {
+      await putFile(path, chosenVersion.content, null);
+    } catch (e) {
+      return showError(e, "Couldn't bring it back");
+    }
+    toast("Brought back.");
+    location.hash = linkHref(path);
+    return;
+  }
+  if (o.kind !== "text" || (o.etag && o.base == null)) return toast("The note is still opening. Try again in a moment.");
   $("history").close();
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: chosenVersion.content } });
   renderPreview();
   saveNow();
   toast("Restored. Undo (Ctrl/Cmd+Z) brings back the text you replaced.");
+}
+
+// ---------------------------------------------------------------- change log page
+
+const CHANGES_HASH = "#:changes"; // ":" can't be in a vault path, so no note has this address
+const SOURCE_LABELS = {
+  mcp: "Claude (MCP)",
+  plugin: "Vault Merge Sync",
+  web: "Web editor",
+  upload: "Upload link",
+  cron: "Hourly name fix",
+  external: "Outside the server",
+};
+const OP_LABELS = { create: "Created", update: "Updated", delete: "Deleted", move: "Moved" };
+// Why it changed, where that says more than the kind of change; other reasons aren't shown.
+const REASON_LABELS = {
+  append: "added to",
+  replace: "text replaced",
+  links: "links updated after a move",
+  restore: "earlier version restored",
+  "safe-name": "renamed so every device can save it",
+  upload: "uploaded",
+};
+const changesState = { next: null, day: null, loading: 0 };
+
+function formatSize(n) {
+  if (n == null) return "";
+  if (n < 1000) return `${n} B`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)} KB`;
+  return `${(n / 1_000_000).toFixed(1)} MB`;
+}
+
+async function showChanges() {
+  await flush();
+  closeDrawer();
+  state.open = null;
+  state.dirty = false;
+  $("act-replace").hidden = true;
+  $("app").classList.add("on-changes");
+  $("content").classList.remove("is-empty");
+  $("content").className = "content mode-changes";
+  $("crumbs").innerHTML = `<span class="crumb-last">Change log</span>`;
+  document.title = "Change log · Vault";
+  status("");
+  renderTree();
+  loadChanges();
+}
+
+/** The filters as /api/changes params: a known file is a path, anything else a folder. */
+function changesParams() {
+  const where = cleanPath($("changes-where").value);
+  const params = { source: $("changes-source").value || null, op: $("changes-op").value || null, limit: 100 };
+  if (where) params[state.byPath.has(where) ? "path" : "folder"] = where;
+  return params;
+}
+
+async function loadChanges(more = false) {
+  const token = ++changesState.loading;
+  const params = changesParams();
+  if (more) params.before = changesState.next;
+  else {
+    changesState.day = null;
+    $("changes-list").innerHTML = `<li class="muted small">Loading…</li>`;
+  }
+  $("changes-more").hidden = true;
+  $("changes-note").textContent = "";
+  try {
+    const r = await api("GET", "/api/changes", { params });
+    if (token !== changesState.loading) return;
+    if (!more) $("changes-list").innerHTML = "";
+    $("changes-list").insertAdjacentHTML("beforeend", r.changes.map(changeRow).join(""));
+    changesState.next = r.next ?? null;
+    $("changes-more").hidden = !r.more;
+    if (!r.more) {
+      $("changes-note").textContent = $("changes-list").children.length
+        ? "That's everything logged. Changes are kept for 90 days."
+        : "No changes match. Changes are kept for 90 days.";
+    }
+  } catch (e) {
+    if (token !== changesState.loading) return;
+    if (!more) $("changes-list").innerHTML = "";
+    $("changes-note").textContent = e.body?.error?.startsWith("NO_CHANGE_LOG")
+      ? "The change log needs the search database (the SEARCH D1 binding), which this server doesn't have."
+      : `Couldn't load the change log: ${e.message}`;
+  }
+}
+
+function changePath(p) {
+  const name = escapeHtml(p);
+  return state.byPath.has(p) ? `<a href="${escapeHtml(linkHref(p))}">${name}</a>` : `<span class="gone" title="Not in the vault now">${name}</span>`;
+}
+
+function changeRow(c) {
+  const at = new Date(c.at);
+  const day = at.toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+  let head = "";
+  if (day !== changesState.day) {
+    changesState.day = day;
+    head = `<li class="change-day">${escapeHtml(day)}</li>`;
+  }
+  const where = c.op === "move" ? `${changePath(c.path)} <span class="muted">→</span> ${changePath(c.new_path)}` : changePath(c.path);
+  const details = [
+    at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+    SOURCE_LABELS[c.source] ?? c.source,
+    formatSize(c.size),
+    REASON_LABELS[c.reason] ?? "",
+  ].filter(Boolean);
+  // A move's copy is the same file as the one at its new path, so it isn't offered.
+  const versions = c.history && c.op !== "move"
+    ? `<button data-history="${escapeHtml(c.history)}" data-path="${escapeHtml(c.path)}" title="See the copy kept before this change">Before</button>`
+    : "";
+  return `${head}<li class="change"><span class="op op-${escapeHtml(c.op)}">${escapeHtml(OP_LABELS[c.op] ?? c.op)}</span>` +
+    `<div class="change-body"><div class="change-path">${where}</div><div class="muted small">${details.map(escapeHtml).join(" · ")}</div></div>${versions}</li>`;
+}
+
+function routeTo() {
+  if (location.hash === CHANGES_HASH) return showChanges();
+  $("app").classList.remove("on-changes");
+  const { path, heading } = routePath();
+  return openPath(path, heading);
 }
 
 async function runSearch(q) {
@@ -1104,7 +1246,10 @@ $("tab-files").addEventListener("click", () => showTab("files"));
 $("tab-search").addEventListener("click", () => showTab("search"));
 $("new-note").addEventListener("click", () => newNote());
 $("upload").addEventListener("click", () => uploadPicked());
-$("refresh").addEventListener("click", () => refresh({ quiet: false }));
+$("refresh").addEventListener("click", () => {
+  refresh({ quiet: false });
+  if (location.hash === CHANGES_HASH) loadChanges();
+});
 $("menu").addEventListener("click", openDrawer);
 $("scrim").addEventListener("click", closeDrawer);
 for (const b of document.querySelectorAll(".modes button")) b.addEventListener("click", () => setMode(b.dataset.mode));
@@ -1114,6 +1259,28 @@ $("act-rename").addEventListener("click", () => (closeMore(), renameOpen()));
 $("act-delete").addEventListener("click", () => (closeMore(), deleteOpen()));
 $("act-history").addEventListener("click", () => (closeMore(), showHistory()));
 $("act-reindex").addEventListener("click", () => (closeMore(), reindex()));
+$("act-changes").addEventListener("click", () => {
+  closeMore();
+  if (location.hash === CHANGES_HASH) loadChanges();
+  else location.hash = CHANGES_HASH;
+});
+$("changes-filters").addEventListener("submit", (e) => (e.preventDefault(), loadChanges()));
+$("changes-source").addEventListener("change", () => loadChanges());
+$("changes-op").addEventListener("change", () => loadChanges());
+let changesTimer;
+$("changes-where").addEventListener("input", () => {
+  clearTimeout(changesTimer);
+  changesTimer = setTimeout(() => loadChanges(), 400);
+});
+$("changes-more").addEventListener("click", () => loadChanges(true));
+$("changes-list").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-history]");
+  if (!b) return;
+  const path = b.dataset.path;
+  // An existing note opens underneath, so "Restore" can put the old text back into it.
+  if (state.byPath.has(path)) location.hash = linkHref(path);
+  showHistory(path, b.dataset.history);
+});
 $("act-upload").addEventListener("click", () => (closeMore(), uploadPicked()));
 $("act-replace").addEventListener("click", () => (closeMore(), replaceOpen()));
 $("act-download").addEventListener("click", () => {
@@ -1164,10 +1331,7 @@ $("preview").addEventListener("click", (e) => {
   }
 });
 
-window.addEventListener("hashchange", () => {
-  const { path, heading } = routePath();
-  openPath(path, heading);
-});
+window.addEventListener("hashchange", () => routeTo());
 window.addEventListener("beforeunload", (e) => {
   if (state.dirty) {
     saveDraft();
@@ -1220,6 +1384,7 @@ setInterval(() => document.visibilityState === "visible" && refresh(), POLL_MS);
     showError(e, "Couldn't load the vault");
     return;
   }
+  if (location.hash === CHANGES_HASH) return routeTo();
   const { path, heading } = routePath();
   if (path) openPath(path, heading);
   else showEmpty();

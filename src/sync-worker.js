@@ -5,10 +5,13 @@
 // the Worker's domain or its Access app. POST /sync/reindex runs one batch
 // of the search index rebuild (the plugin's "Rebuild search index" button);
 // the hourly cron (wrangler.sync.toml) first renames files whose names some
-// devices can't create (fix-names.js), then runs the same batch.
+// devices can't create (fix-names.js), then runs the same batch, which also
+// logs changes made outside the Workers to the change log (change-log.js),
+// and last deletes change log rows older than 90 days.
 // /health and /sync/health need no token.
 import { accessConfig, accessToken, verifyAccessJwt } from "./access.js";
 import { searchIndexFromEnv } from "./search-index.js";
+import { changeLogFromEnv } from "./change-log.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
 import { fixNames } from "./fix-names.js";
@@ -37,15 +40,32 @@ export async function reconcile(env) {
   return stats;
 }
 
-/** The cron: fix bad names, then index. A name-fix failure never stops the indexing. */
+/** Deletes change log rows past their retention. Never throws. */
+export async function pruneChanges(env) {
+  try {
+    const n = await changeLogFromEnv(env, "cron")?.prune();
+    if (n) console.log(`change log: ${n} old row(s) deleted`);
+  } catch (e) {
+    console.warn(`change log: prune failed: ${e?.message ?? e}`);
+  }
+}
+
+/**
+ * The cron: fix bad names, then index (which logs changes made outside the
+ * Workers), then trim the change log. A name-fix failure never stops the indexing.
+ */
 export async function hourly(env) {
   try {
-    const r = await fixNames(env.VAULT, searchIndex(env, "cron"));
+    const r = await fixNames(env.VAULT, searchIndex(env, "cron"), undefined, changeLogFromEnv(env, "cron"));
     if (r.renamed.length || r.failed.length) console.log(`names: ${r.renamed.length} renamed, ${r.failed.length} failed`);
   } catch (e) {
     console.warn(`names: ${e?.message ?? e}`);
   }
-  return reconcile(env);
+  try {
+    return await reconcile(env);
+  } finally {
+    await pruneChanges(env);
+  }
 }
 
 const text = (body, status) => new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -76,7 +96,7 @@ export default {
 
     const index = searchIndex(env);
     if (pathname === "/sync/reindex") return reindexBatch(request, env.VAULT, index);
-    return handleSync(request, env.VAULT, index);
+    return handleSync(request, env.VAULT, index, undefined, changeLogFromEnv(env, "plugin"));
   },
 
   async scheduled(controller, env, ctx) {

@@ -39,6 +39,12 @@ edits from devices and Claude instead of overwriting them.
 - File names stay valid on every device: an upload or a rename whose name has
   `\ / : * ? " < > |` is saved with `-` in their place (`W:EGFR.pdf` becomes `W-EGFR.pdf`),
   and the page says so.
+- Change log (⋯ menu, or `#:changes`): every create, update, delete and move in the last
+  90 days, newest first and grouped by day, with where it came from (Claude, Vault Merge
+  Sync, the web editor, an upload link, the hourly name fix, or outside the server).
+  Filter by where from, kind of change, and file or folder. Before opens the copy kept
+  before an update or delete, so a deleted note can be brought back from the log. Needs
+  the SEARCH D1 binding (the log lives beside the search index).
 - Picks up changes from other devices every 30 seconds and when the tab comes back.
 
 Shortcuts: `Alt+N` new note, `Ctrl/Cmd+O` files, `Ctrl/Cmd+Shift+F` search,
@@ -79,6 +85,7 @@ code with R2 conditional puts, so none can overwrite another's change unseen.
 | `GET /api/versions?path=`, `/api/version?path=&id=` | `/web/versions`, `/web/version` |
 | `POST /api/reindex` | `/web/reindex` (one search index batch) |
 | `GET /api/notes-meta?after=` | `/web/notes-meta` (front matter, tags and links of every note, 100 a page, for Bases) |
+| `GET /api/changes?path=\|folder=&source=&op=&before=&limit=` | `/web/changes` (list_changes, for the change log page) |
 | `GET /api/config` | answered here: `{ vault, user, attachmentFolder, maxUploadBytes }` |
 
 ## Open-in-Obsidian links (`/open`)

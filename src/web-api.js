@@ -15,22 +15,26 @@
 //   POST /web/reindex                           one search index rebuild batch
 //   GET  /web/notes-meta[?after=ID]             front matter, tags and links of every
 //                                               note, a page at a time (Bases views)
+//   GET  /web/changes[?path=P|folder=F][&source=S][&op=O][&since=T][&until=T]
+//                    [&before=NEXT][&limit=N]   list_changes (the change log page)
+import { changeFilters } from "./change-log.js";
 import { UserError } from "./errors.js";
 import { notesMetaPage } from "./note-meta.js";
 import { reindexBatch } from "./reindex.js";
 import { handleSync } from "./sync.js";
-import { Vault } from "./vault.js";
+import { Vault, folderPrefix, normalizePath } from "./vault.js";
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
 
 const notAllowed = (allow) => new Response("Method not allowed\n", { status: 405, headers: { Allow: allow } });
 
-export async function handleWebApi(request, bucket, index = null, now = () => new Date()) {
+/** `changes`: the caller's ChangeLog (labelled web or upload), or null. */
+export async function handleWebApi(request, bucket, index = null, now = () => new Date(), changes = null) {
   const url = new URL(request.url);
-  if (url.pathname.startsWith("/sync/")) return handleSync(request, bucket, index, now);
+  if (url.pathname.startsWith("/sync/")) return handleSync(request, bucket, index, now, changes);
   if (url.pathname === "/web/reindex") return reindexBatch(request, bucket, index);
-  const vault = new Vault(bucket, now, index);
+  const vault = new Vault(bucket, now, index, changes);
   const q = (name) => url.searchParams.get(name);
   try {
     switch (url.pathname) {
@@ -51,6 +55,16 @@ export async function handleWebApi(request, bucket, index = null, now = () => ne
         if (request.method !== "GET") return notAllowed("GET");
         const page = await notesMetaPage(index, Math.max(Number(q("after")) || 0, 0));
         return json(page, page.error ? 409 : 200);
+      }
+      case "/web/changes": {
+        if (request.method !== "GET") return notAllowed("GET");
+        if (!changes) return json({ error: "NO_CHANGE_LOG: the server has no SEARCH D1 database, where the change log is kept" }, 409);
+        const filters = changeFilters({
+          source: q("source"), op: q("op"), since: q("since"), until: q("until"), before: q("before"), limit: q("limit"),
+          path: q("path") ? normalizePath(q("path")) : undefined,
+          folder: q("folder") ? folderPrefix(q("folder")) || undefined : undefined,
+        });
+        return json(await changes.list(filters));
       }
       case "/web/versions":
         if (request.method !== "GET") return notAllowed("GET");

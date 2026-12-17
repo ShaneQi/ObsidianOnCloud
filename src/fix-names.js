@@ -24,8 +24,8 @@ function freeName(path, taken) {
 }
 
 /** Renames up to MAX_PER_RUN badly named files. Returns { renamed: [{ from, to }], failed: [{ path, error }] }. */
-export async function fixNames(bucket, index = null, now = () => new Date()) {
-  const vault = new Vault(bucket, now, index);
+export async function fixNames(bucket, index = null, now = () => new Date(), changes = null) {
+  const vault = new Vault(bucket, now, index, changes);
   const paths = (await vault.listAll()).map((f) => f.path).filter((p) => p !== INDEX_LOG_PATH);
   const bad = paths.filter(isBadPath);
   const out = { renamed: [], failed: [] };

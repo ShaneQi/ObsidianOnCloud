@@ -40,9 +40,10 @@ function syncPath(url) {
 
 const precondition = (etag) => json({ error: "CHANGED", etag }, 412);
 
-export async function handleSync(request, bucket, index = null, now = () => new Date()) {
+/** `changes`: the caller's ChangeLog (labelled plugin, web or upload), or null. */
+export async function handleSync(request, bucket, index = null, now = () => new Date(), changes = null) {
   const url = new URL(request.url);
-  const vault = new Vault(bucket, now, index);
+  const vault = new Vault(bucket, now, index, changes);
   try {
     if (url.pathname === "/sync/manifest") {
       if (request.method !== "GET") return new Response("Method not allowed\n", { status: 405, headers: { Allow: "GET" } });

@@ -28,6 +28,7 @@
 import { accessConfig, accessToken, verifyAccessJwt } from "../../src/access.js";
 import { contentType } from "../../src/content-types.js";
 import { searchIndexFromEnv } from "../../src/search-index.js";
+import { changeLogFromEnv } from "../../src/change-log.js";
 import { handleWebApi } from "../../src/web-api.js";
 import { isBucket } from "../../src/vault.js";
 
@@ -44,6 +45,7 @@ const API_ROUTES = {
   "/api/version": "/web/version",
   "/api/reindex": "/web/reindex",
   "/api/notes-meta": "/web/notes-meta",
+  "/api/changes": "/web/changes",
 };
 
 // Uploads above this are refused: a Worker has 128 MB of memory, and
@@ -145,7 +147,7 @@ async function api(request, env, url, claims) {
     // Streamed through, so a large upload is held in memory once (by the vault API).
     body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
     duplex: "half",
-  }), env.VAULT, index);
+  }), env.VAULT, index, undefined, changeLogFromEnv(env, "web"));
   const out = new Response(res.body, res);
   out.headers.set("Cache-Control", "no-store");
   if (url.pathname === "/api/file" && request.method === "GET" && res.ok) {

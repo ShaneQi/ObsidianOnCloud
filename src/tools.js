@@ -3,6 +3,7 @@
 import { UserError } from "./errors.js";
 import { DEFAULT_RULES_NOTE, findCompanion } from "./companions.js";
 import { linkSecret, signUploadToken } from "./upload-links.js";
+import { OPS, RETENTION_DAYS, SOURCES, changeFilters } from "./change-log.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_PREFIX } from "./upload-route.js";
 import { RENAMED_NOTE, Vault, folderPrefix, newFilePath, normalizePath } from "./vault.js";
 
@@ -331,6 +332,37 @@ export const TOOLS = [
       return { summary: `${r.length} earlier version(s) of ${normalizeForSummary(args.path)}`, data: { versions: r } };
     }),
 
+  tool("list_changes", "List vault changes",
+    `List creates, updates, deletes and moves of vault files, newest first, from the change log (kept ${RETENTION_DAYS} days). ` +
+    "`source` says where each came from: mcp (these tools), plugin (Vault Merge Sync on a device), web (the web editor), " +
+    "upload (an upload link), cron (the hourly name fix), external (found by the hourly check: made outside this server, " +
+    "e.g. by Remotely Save, logged up to an hour late). `history` is the id of the copy kept before the change: pass it to " +
+    "read_note_version or restore_note_version with `path`. Reads are not logged. Doesn't change anything.",
+    {
+      path: opt(str("Only changes to this file (as the old or the new path of a move)", { maxLength: 512 })),
+      folder: opt(str("Only changes in this folder", { maxLength: 512 })),
+      source: opt(str(`Only changes from this source: ${SOURCES.join(", ")}`, { maxLength: 16 })),
+      op: opt(str(`Only this kind of change: ${OPS.join(", ")}`, { maxLength: 16 })),
+      since: opt(str("Only changes at or after this time (ISO date or time, UTC unless it says otherwise)", { maxLength: 64 })),
+      until: opt(str("Only changes at or before this time (ISO date or time)", { maxLength: 64 })),
+      before: opt(str("The `next` value of an earlier call, to get the changes after that page", { maxLength: 64 })),
+      limit: opt({ type: "integer", minimum: 1, maximum: 500, description: "Most changes to return (default 50)" }),
+    },
+    READ,
+    async ({ args, vault }) => {
+      if (!vault.changes) throw new UserError("NO_CHANGE_LOG: the server has no SEARCH D1 database, where the change log is kept");
+      const filters = changeFilters({
+        ...args,
+        path: args.path === undefined ? undefined : normalizePath(args.path),
+        folder: args.folder === undefined ? undefined : folderPrefix(args.folder) || undefined,
+      });
+      const r = await vault.changes.list(filters);
+      return {
+        summary: `${r.changes.length} change(s), newest first${r.more ? "; more match: pass `next` as `before` for the next page, or narrow the filters" : ""}`,
+        data: r,
+      };
+    }),
+
   tool("read_note_version", "Read an earlier version",
     "Read an earlier version of a note; `id` comes from list_note_versions.",
     { path, id: str("Version id from list_note_versions", { maxLength: 64 }) }, READ,
@@ -381,7 +413,7 @@ function addUrls(data, vaultName, webUrl) {
   return data;
 }
 
-/** `stores`: { bucket: the R2 binding, index: a SearchIndex or null }. */
+/** `stores`: { bucket: the R2 binding, index: a SearchIndex or null, changes: a ChangeLog or null }. */
 export async function runTool(t, rawArgs, settings, stores) {
   const started = Date.now();
   try {
@@ -389,7 +421,7 @@ export async function runTool(t, rawArgs, settings, stores) {
     if (t.write && !settings.allowWrites && !args.dry_run) {
       throw new UserError("WRITES_DISABLED: set ALLOW_WRITES=true on the server to enable writes (dry_run still works)");
     }
-    const { summary, data, blocks = [] } = await t.run({ args, settings, vault: new Vault(stores.bucket, undefined, stores.index) });
+    const { summary, data, blocks = [] } = await t.run({ args, settings, vault: new Vault(stores.bucket, undefined, stores.index, stores.changes ?? null) });
     addUrls(data, settings.vaultName, settings.webUrl);
     console.log(`tool ${t.name}: ok (${Date.now() - started} ms)`);
     return {
