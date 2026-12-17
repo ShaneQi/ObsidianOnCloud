@@ -218,7 +218,11 @@ test("every operation is logged, and list_companion_logs and /api/logs show it",
   const page = await get("/");
   assert.equal(page.status, 200);
   assert.match(page.headers.get("Content-Type"), /text\/html/);
-  assert.match(await page.text(), /Companion log/);
+  const html = await page.text();
+  assert.match(html, /Companion log/);
+  const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
+  assert.doesNotThrow(() => new Function(script), "the page's script parses");
+  assert.match(script, /function renderRun/, "runs of one op show as groups");
   assert.equal((await get("/", {})).status, 401, "the page needs Access too");
   assert.equal((await get("/api/logs", {})).status, 401);
   assert.equal((await get("/health", {})).status, 200);

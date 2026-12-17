@@ -2,6 +2,11 @@
 // HTML page with its script inline; it reads GET /api/logs, which takes the
 // same filters as the list_companion_logs tool (op, path, failed, since,
 // until, before, limit).
+//
+// Back-to-back rows with the same op (a run of reads, of writes, ...) show as
+// one group, collapsed, that opens to list them. A run of one stays a plain
+// row. Groups carry on across "Show older", and a filter on one op shows the
+// rows flat, since every row would be in one group.
 import { OPS, RETENTION_DAYS } from "./log.js";
 
 export const PAGE = `<!doctype html>
@@ -28,7 +33,18 @@ export const PAGE = `<!doctype html>
   .path { word-break: break-all; }
   .detail { color: var(--muted); font-size: 14px; }
   .error { color: var(--bad); font-size: 14px; }
-  li.failed .op { color: var(--bad); }
+  li.failed > .top .op { color: var(--bad); }
+  li.group { padding: 0; }
+  details > summary { list-style: none; cursor: pointer; padding: 10px 0; }
+  details > summary::-webkit-details-marker { display: none; }
+  .caret { display: inline-block; width: 12px; color: var(--muted); font-size: 11px; }
+  .caret::before { content: "▶"; }
+  details[open] > summary .caret::before { content: "▼"; }
+  .count { font-weight: 600; }
+  .bad { color: var(--bad); font-size: 13px; }
+  li.group.failed > details > summary .op { color: var(--bad); }
+  details > ul { margin: 0 0 8px 20px; border-left: 2px solid var(--line); padding-left: 12px; }
+  details > ul > li:first-child { border-top: none; }
   #more { margin: 12px 0; }
   #status { color: var(--muted); }
 </style>
@@ -59,6 +75,9 @@ function el(tag, cls, text) {
   return e;
 }
 
+// The plural for a group's count: "3 reads", "2 writes".
+const PLURAL = { start: "starts", list: "work lists", move: "moves", rename: "renames", orphan: "orphans", read: "reads", write: "writes" };
+
 function render(l) {
   const li = el("li", l.error ? "failed" : "");
   const top = el("div", "top");
@@ -73,6 +92,57 @@ function render(l) {
   return li;
 }
 
+// "Dec 17, 3:17 AM – 3:21 AM", oldest first; the date once when both share it.
+function span(newest, oldest) {
+  const a = new Date(oldest), b = new Date(newest);
+  const time = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = (d) => d.toLocaleDateString([], { month: "short", day: "numeric" });
+  if (a.getTime() === b.getTime()) return a.toLocaleString();
+  if (a.toDateString() === b.toDateString()) return day(a) + ", " + time(a) + " – " + time(b);
+  return day(a) + ", " + time(a) + " – " + day(b) + ", " + time(b);
+}
+
+// A run of rows with one op: a plain row for one, a collapsed group for more.
+function renderRun(run, open) {
+  if (run.logs.length === 1) return render(run.logs[0]);
+  const failed = run.logs.filter((l) => l.error).length;
+  const li = el("li", "group" + (failed ? " failed" : ""));
+  const details = el("details");
+  details.open = open;
+  const summary = el("summary", "top");
+  summary.append(el("span", "caret"), el("span", "op", run.op));
+  summary.append(el("span", "count", run.logs.length + " " + (PLURAL[run.op] ?? run.op)));
+  if (failed) summary.append(el("span", "bad", failed + " failed"));
+  summary.append(el("span", "when", span(run.logs[0].at, run.logs.at(-1).at)));
+  const list = el("ul");
+  for (const l of run.logs) list.append(render(l));
+  details.append(summary, list);
+  li.append(details);
+  return li;
+}
+
+let runs = [];
+
+// Adds rows (newest first) after those shown. A row with the same op as the
+// last run joins it, unless one op is filtered, when every row stands alone.
+function append(logs, grouped) {
+  for (const l of logs) {
+    const last = runs.at(-1);
+    if (grouped && last && last.op === l.op) {
+      last.logs.push(l);
+      const open = last.node.querySelector("details")?.open ?? false;
+      const node = renderRun(last, open);
+      last.node.replaceWith(node);
+      last.node = node;
+    } else {
+      const run = { op: l.op, logs: [l] };
+      run.node = renderRun(run, false);
+      rows.append(run.node);
+      runs.push(run);
+    }
+  }
+}
+
 async function load(reset) {
   const q = new URLSearchParams();
   for (const [k, v] of new FormData(form)) if (v) q.set(k, v);
@@ -83,8 +153,11 @@ async function load(reset) {
     const res = await fetch("/api/logs?" + q);
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || res.statusText);
-    if (reset) rows.replaceChildren();
-    for (const l of body.logs) rows.append(render(l));
+    if (reset) {
+      rows.replaceChildren();
+      runs = [];
+    }
+    append(body.logs, !q.get("op"));
     next = body.more ? body.next : null;
     more.hidden = !next;
     status.textContent = rows.children.length ? "" : "Nothing logged yet.";
