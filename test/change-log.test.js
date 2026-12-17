@@ -13,7 +13,7 @@ const SERVICE = await signToken({ email: undefined, common_name: "abc123.access"
 const SECRET = "s".repeat(40);
 
 function setup(extra = {}) {
-  const env = { ...ACCESS_ENV, VAULT: new FakeR2(), SEARCH: new FakeD1(), ALLOW_WRITES: "true", INDEX_LOG: "false", ...extra };
+  const env = { ...ACCESS_ENV, VAULT: new FakeR2(), SEARCH: new FakeD1(), ALLOW_WRITES: "true", ...extra };
   const call = async (name, args = {}) => {
     const res = await worker.fetch(
       new Request("https://vault.example/mcp", {

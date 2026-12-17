@@ -102,7 +102,7 @@ export async function handleUploadLink(request, env) {
   const headers = new Headers({ "Content-Type": "application/octet-stream", "X-Mtime": String(Date.now() / 1000) });
   if (link.version) headers.set("If-Match", `"${link.version}"`);
   else headers.set("If-None-Match", "*");
-  const index = searchIndexFromEnv(env, "upload link");
+  const index = searchIndexFromEnv(env);
   // The same write path as the plugin and the editor: etag condition, .history/ backup, index update.
   const res = await handleWebApi(new Request(`https://vault-api/sync/file?path=${encodeURIComponent(link.path)}`, {
     method: "PUT", headers, body: request.body, duplex: "half",

@@ -1,12 +1,10 @@
 // Every R2 call goes through Vault (src/vault.js): the guard below keeps it so,
-// and the rest checks the Vault methods the sync API, the index log and upload
-// links now use, and the etag races they close.
+// and the rest checks the Vault methods the sync API and upload links now use, and the etag races they close.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import syncWorker from "../src/sync-worker.js";
 import { Conflict, HISTORY_PREFIX, Vault } from "../src/vault.js";
-import { INDEX_LOG_PATH, IndexLog } from "../src/index-log.js";
 import { KEY_OBJECT, linkSecret } from "../src/upload-links.js";
 import { FakeR2 } from "./helpers/fake-r2.js";
 import { ACCESS_ENV, signToken } from "./helpers/access.js";
@@ -148,17 +146,15 @@ test("a move never overwrites a destination created meanwhile", async () => {
   assert.equal(textOf(r2, "A.md"), "a");
 });
 
-test("internal files: only the index log and .vault-mcp/, no .history/ copy", async () => {
+test("internal files: only .vault-mcp/, no .history/ copy", async () => {
   const r2 = new FakeR2();
   const v = new Vault(r2);
   await assert.rejects(v.writeInternal("Notes/A.md", "x"), /not an internal file/);
+  await assert.rejects(v.writeInternal("Agents/Index logs.md", "x"), /not an internal file/);
   await assert.rejects(v.readInternal(".history/A.md/x"), /not an internal file/);
-  const log = new IndexLog(v, "test");
-  await log.write("one");
-  await log.write("two");
-  assert.match(textOf(r2, INDEX_LOG_PATH), /· test · two\n- .* · test · one\n$/);
-  assert.equal(history(r2, INDEX_LOG_PATH).length, 0);
-  assert.equal(r2.meta(INDEX_LOG_PATH).httpMetadata.contentType, "text/markdown; charset=utf-8");
+  await v.writeInternal(".vault-mcp/test", "one", { etag: null, contentType: "text/plain" });
+  assert.equal(textOf(r2, ".vault-mcp/test"), "one");
+  assert.equal(history(r2, ".vault-mcp/test").length, 0);
   assert.equal(await v.readKey(KEY_OBJECT), null, "readKey refuses hidden keys");
   const secret = await linkSecret("", v);
   assert.equal(await linkSecret(undefined, v), secret, "the stored key is made once");

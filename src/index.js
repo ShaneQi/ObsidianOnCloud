@@ -45,7 +45,7 @@ function serverError(e) {
 }
 
 /** The search index, if the SEARCH D1 binding exists (search falls back to a scan without it). */
-const searchIndex = (env) => searchIndexFromEnv(env, "mcp");
+const searchIndex = (env) => searchIndexFromEnv(env);
 
 export default {
   async fetch(request, env) {
